@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Optimizador de cortes</title>
+<meta name="claude:search" content="Herramienta para optimizar cortes de chapa: se suben archivos DXF de piezas, se elige el tamaño de placa y el material con su espesor, y la página acomoda las piezas en la menor cantidad de placas. Muestra el nesting, un PDF con líneas de corte y plegado acotadas, y descarga el DXF del nesting. Parecido a un software de nesting para corte láser o plasma.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: taller, preciso, sin adornos; una herramienta de trabajo diario.
+   IDEA: la mesa de corte: la placa de acero es el centro, el láser marca en rojo.
+   PICTURE: la placa con el nesting en vivo, grande, en el centro.
+   COLOUR and TYPE: gris acero, blanco, rojo láser para plegado y acción; IBM Plex Sans.
+   LAYOUT: tres columnas: archivos | placa | PDF; se apilan en pantallas chicas. */
+:root{color-scheme:light dark;
+ --bg:light-dark(#eef0f2,#111418);--panel:light-dark(#ffffff,#1a1f25);--ink:light-dark(#15191e,#e8ebee);
+ --muted:light-dark(#5d6670,#98a2ad);--line:light-dark(#d5dade,#2c333b);--steel:light-dark(#c9cfd5,#3a434d);
+ --steel2:light-dark(#dde2e6,#2a3139);--laser:#e2261c;--laserSoft:light-dark(#fde7e5,#3a1614);--blue:light-dark(#1f4fa3,#7fa8ef)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;padding:14px 20px 10px}
+h1{font-size:22px;line-height:1.1;margin:0;font-weight:700;letter-spacing:-.01em}
+h1 b{color:var(--laser)}
+header p{margin:0;color:var(--muted);font-size:13px}
+.app{display:grid;grid-template-columns:300px minmax(0,1fr) 340px;gap:12px;padding:0 12px 12px;height:calc(100vh - 56px);min-height:620px}
+.col{background:var(--panel);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;overflow:hidden}
+.col h2{font-size:13px;font-weight:600;margin:0;padding:12px 14px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
+.col h2 span{color:var(--muted);font-weight:400}
+/* carga */
+.drop{margin:12px;border:2px dashed var(--steel);border-radius:8px;padding:18px 12px;text-align:center;cursor:pointer;transition:background .15s,border-color .15s;outline:none}
+.drop:hover,.drop:focus-visible,.drop.over{border-color:var(--laser);background:var(--laserSoft)}
+.drop strong{display:block;font-size:14px}
+.drop small{color:var(--muted);font-size:13px}
+.files{list-style:none;margin:0;padding:0 12px 12px;overflow:auto;flex:1}
+.files li{border:1px solid var(--line);border-radius:8px;padding:9px 10px;margin-bottom:8px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px}
+.files li.off{opacity:.5}
+.files .nm{font-weight:600;font-size:13px;overflow-wrap:anywhere}
+.files .meta{grid-column:1;color:var(--muted);font-size:13px}
+.files .qty{grid-row:1/3;grid-column:2;display:flex;align-items:center;gap:4px}
+.files input{width:54px;font:inherit;font-size:16px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);text-align:right}
+.x{border:0;background:none;color:var(--muted);font-size:18px;cursor:pointer;width:32px;height:32px;border-radius:6px}
+.x:hover{color:var(--laser);background:var(--laserSoft)}
+.tag{display:inline-block;font-size:12px;padding:0 6px;border-radius:4px;background:var(--steel2);color:var(--ink);margin-right:4px}
+.tag.warn{background:var(--laserSoft);color:var(--laser)}
+.note{font-size:13px;color:var(--muted);padding:0 14px 12px}
+/* centro */
+.bar{display:flex;flex-wrap:wrap;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);align-items:end}
+.bar label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:2px}
+.bar select,.bar input[type=number]{font:inherit;font-size:15px;padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);min-height:38px}
+.bar input[type=number]{width:74px}
+.bar .chk{flex-direction:row;align-items:center;gap:6px;color:var(--ink);font-size:14px;min-height:38px}
+.stats{display:flex;gap:22px;padding:10px 14px 4px;flex-wrap:wrap}
+.stats div{font-size:12px;color:var(--muted)}
+.stats b{display:block;font-size:24px;color:var(--ink);font-weight:700;line-height:1.1;white-space:nowrap}
+.stats b.hot{color:var(--laser)}
+.tabs{display:flex;gap:6px;padding:6px 14px;overflow-x:auto}
+.tabs button{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:5px 12px;border-radius:999px;cursor:pointer;white-space:nowrap;min-height:34px}
+.tabs button[aria-selected=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.stage{flex:1;position:relative;margin:6px 14px 14px;min-height:280px}
+.stage svg{position:absolute;inset:0;width:100%;height:100%}
+.empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);text-align:center;padding:20px}
+.warnbox{margin:0 14px;padding:8px 10px;border-radius:6px;background:var(--laserSoft);color:var(--laser);font-size:13px}
+/* derecha */
+.pages{flex:1;overflow:auto;padding:12px;background:var(--steel2);display:flex;flex-direction:column;gap:10px}
+.pages .pg{background:#fff;border-radius:3px;box-shadow:0 1px 4px rgba(0,0,0,.18);line-height:0}
+.pages .pg svg{width:100%;height:auto}
+.actions{padding:12px;display:grid;gap:8px;border-top:1px solid var(--line)}
+.btn{font:inherit;font-weight:600;font-size:14px;min-height:44px;border-radius:8px;border:1px solid var(--ink);background:var(--panel);color:var(--ink);cursor:pointer}
+.btn.main{background:var(--laser);border-color:var(--laser);color:#fff}
+.btn:disabled{opacity:.4;cursor:default}
+.btn:focus-visible,.tabs button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--laser);outline-offset:2px}
+.msg{font-size:13px;color:var(--muted);min-height:1.2em}
+@media(max-width:1100px){.app{grid-template-columns:260px minmax(0,1fr);height:auto}.col.right{grid-column:1/-1;max-height:none}.pages{max-height:70vh}.stage{min-height:420px}}
+@media(max-width:700px){.app{grid-template-columns:minmax(0,1fr)}.stage{min-height:300px}.files{max-height:40vh}}
+</style>
+</head>
+<body>
+<header><h1>Optimizador de <b>cortes</b></h1><p id="sub">Sube los DXF, elige placa y espesor, y descarga el PDF y el DXF del nesting.</p></header>
+<main class="app">
+  <section class="col" aria-label="Archivos">
+    <h2>Archivos DXF <span id="nfiles"></span></h2>
+    <div class="drop" id="drop" tabindex="0" role="button" aria-label="Elegir archivos DXF">
+      <strong>Arrastra tus DXF aquí</strong>
+      <small>o haz clic para elegirlos, o pégalos con Ctrl+V</small>
+    </div>
+    <input type="file" id="pick" accept=".dxf" multiple hidden>
+    <ul class="files" id="files"></ul>
+    <div class="note" id="sampleNote">Cargado con un ejemplo. Bórralo con la ✕ o sube los tuyos.</div>
+  </section>
+
+  <section class="col" aria-label="Placa">
+    <div class="bar">
+      <label>Tamaño de chapa<select id="sheet"></select></label>
+      <label>Material y espesor<select id="mat"></select></label>
+      <label>Separación (mm)<input type="number" id="gap" value="5" min="0" step="0.5"></label>
+      <label>Margen (mm)<input type="number" id="margin" value="10" min="0" step="1"></label>
+      <label class="chk"><input type="checkbox" id="rot" checked> Girar piezas</label>
+    </div>
+    <div class="stats" id="stats"></div>
+    <div class="warnbox" id="warn" hidden></div>
+    <div class="tabs" id="tabs" role="tablist"></div>
+    <div class="stage" id="stage"><svg id="svg" role="img" aria-label="Nesting de la placa"></svg><div class="empty" id="empty" hidden></div></div>
+  </section>
+
+  <section class="col right" aria-label="PDF">
+    <h2>PDF detallado <span id="npages"></span></h2>
+    <div class="pages" id="pages"></div>
+    <div class="actions">
+      <button class="btn main" id="dlPdf">Descargar PDF</button>
+      <button class="btn" id="dlDxf">Descargar DXF del nesting (.zip)</button>
+      <div class="msg" id="msg" role="status"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+// ===== Motor: lectura de DXF, nesting, salida DXF/PDF =====
+// Todo en mm. Sin dependencias.
+
+const Engine = (() => {
+
+  // ---------- Lectura de DXF ----------
+  function parseDXF(text) {
+    const lines = text.replace(/\r/g, '').split('\n');
+    const pairs = [];
+    for (let i = 0; i + 1 < lines.length; i += 2) {
+      pairs.push([parseInt(lines[i].trim(), 10), lines[i + 1].trim()]);
+    }
+    let units = 4; // mm por defecto
+    let section = null;
+    const ents = [];
+    let i = 0;
+    while (i < pairs.length) {
+      const [c, v] = pairs[i];
+      if (c === 0 && v === 'SECTION') { section = pairs[i + 1] && pairs[i + 1][1]; i += 2; continue; }
+      if (c === 0 && v === 'ENDSEC') { section = null; i++; continue; }
+      if (section === 'HEADER' && c === 9 && v === '$INSUNITS') {
+        if (pairs[i + 1]) units = parseInt(pairs[i + 1][1], 10); i += 2; continue;
+      }
+      if (section === 'ENTITIES' && c === 0) {
+        // juntar códigos hasta el próximo 0
+        const type = v; const codes = []; i++;
+        while (i < pairs.length && pairs[i][0] !== 0) { codes.push(pairs[i]); i++; }
+        if (type === 'POLYLINE') {
+          const verts = [];
+          while (i < pairs.length && pairs[i][1] === 'VERTEX') {
+            const vc = []; i++;
+            while (i < pairs.length && pairs[i][0] !== 0) { vc.push(pairs[i]); i++; }
+            verts.push(vc);
+          }
+          if (i < pairs.length && pairs[i][1] === 'SEQEND') { i++; while (i < pairs.length && pairs[i][0] !== 0) i++; }
+          ents.push({ type, codes, verts });
+        } else {
+          ents.push({ type, codes });
+        }
+        continue;
+      }
+      i++;
+    }
+    const scale = units === 1 ? 25.4 : units === 5 ? 10 : units === 6 ? 1000 : 1;
+    const geo = [];
+    const g = (codes, k, d = 0) => { const p = codes.find(x => x[0] === k); return p ? parseFloat(p[1]) : d; };
+    const layerOf = codes => { const p = codes.find(x => x[0] === 8); return p ? p[1] : '0'; };
+    const pushPoly = (layer, pts, closed) => {
+      // pts: [{x,y,b}] bulge
+      const n = pts.length;
+      const segs = closed ? n : n - 1;
+      for (let k = 0; k < segs; k++) {
+        const a = pts[k], b = pts[(k + 1) % n];
+        if (Math.abs(a.b || 0) < 1e-9) geo.push({ t: 'L', layer, x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+        else geo.push(bulgeToArc(layer, a, b, a.b));
+      }
+    };
+    for (const e of ents) {
+      const L = layerOf(e.codes);
+      if (e.type === 'LINE') geo.push({ t: 'L', layer: L, x1: g(e.codes, 10), y1: g(e.codes, 20), x2: g(e.codes, 11), y2: g(e.codes, 21) });
+      else if (e.type === 'CIRCLE') geo.push({ t: 'C', layer: L, cx: g(e.codes, 10), cy: g(e.codes, 20), r: g(e.codes, 40) });
+      else if (e.type === 'ARC') geo.push({ t: 'A', layer: L, cx: g(e.codes, 10), cy: g(e.codes, 20), r: g(e.codes, 40), a1: g(e.codes, 50), a2: g(e.codes, 51) });
+      else if (e.type === 'LWPOLYLINE') {
+        const pts = []; let cur = null;
+        for (const [c, v] of e.codes) {
+          if (c === 10) { cur = { x: parseFloat(v), y: 0, b: 0 }; pts.push(cur); }
+          else if (c === 20 && cur) cur.y = parseFloat(v);
+          else if (c === 42 && cur) cur.b = parseFloat(v);
+        }
+        pushPoly(L, pts, (g(e.codes, 70) & 1) === 1);
+      } else if (e.type === 'POLYLINE') {
+        const pts = e.verts.map(vc => ({ x: g(vc, 10), y: g(vc, 20), b: g(vc, 42) }));
+        pushPoly(L, pts, (g(e.codes, 70) & 1) === 1);
+      }
+    }
+    if (scale !== 1) for (const o of geo) scaleGeo(o, scale);
+    return geo;
+  }
+
+  function bulgeToArc(layer, a, b, bulge) {
+    const theta = 4 * Math.atan(bulge);
+    const dx = b.x - a.x, dy = b.y - a.y, c = Math.hypot(dx, dy);
+    const r = c / (2 * Math.sin(Math.abs(theta) / 2));
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    const h = Math.sqrt(Math.max(r * r - (c / 2) ** 2, 0));
+    const s = (bulge > 0 ? 1 : -1) * (Math.abs(theta) > Math.PI ? -1 : 1);
+    const cx = mx - s * h * dy / c, cy = my + s * h * dx / c;
+    let a1 = Math.atan2(a.y - cy, a.x - cx) * 180 / Math.PI;
+    let a2 = Math.atan2(b.y - cy, b.x - cx) * 180 / Math.PI;
+    if (bulge < 0) [a1, a2] = [a2, a1];
+    return { t: 'A', layer, cx, cy, r, a1, a2 };
+  }
+
+  function scaleGeo(o, s) {
+    for (const k of ['x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r']) if (k in o) o[k] *= s;
+  }
+
+  // Clasifica capas: corte / plegado / otra
+  function layerKind(name) {
+    const n = name.toUpperCase();
+    if (/BEND|PLEG|DOBL|FOLD/.test(n)) return 'bend';
+    if (/GRAB|MARK|ETCH|TEXT|COTA|DIM/.test(n)) return 'other';
+    return 'cut';
+  }
+
+  function arcPoints(o, steps) {
+    let a1 = o.a1, a2 = o.a2;
+    if (o.t === 'C') { a1 = 0; a2 = 360; }
+    while (a2 <= a1) a2 += 360;
+    const n = steps || Math.max(8, Math.ceil((a2 - a1) / 10));
+    const pts = [];
+    for (let k = 0; k <= n; k++) {
+      const a = (a1 + (a2 - a1) * k / n) * Math.PI / 180;
+      pts.push([o.cx + o.r * Math.cos(a), o.cy + o.r * Math.sin(a)]);
+    }
+    return pts;
+  }
+
+  function bbox(geo) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const add = (x, y) => { if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y; };
+    for (const o of geo) {
+      if (o.t === 'L') { add(o.x1, o.y1); add(o.x2, o.y2); }
+      else for (const [x, y] of arcPoints(o, 72)) add(x, y);
+    }
+    return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 };
+  }
+
+  // Normaliza la pieza a origen (0,0)
+  function normalize(geo) {
+    const b = bbox(geo);
+    return geo.map(o => transform(o, p => [p[0] - b.x0, p[1] - b.y0], 0));
+  }
+
+  // transform: f mapea punto; rot = grados sumados a los ángulos de arcos
+  function transform(o, f, rot) {
+    if (o.t === 'L') { const [a, b] = f([o.x1, o.y1]); const [c, d] = f([o.x2, o.y2]); return { ...o, x1: a, y1: b, x2: c, y2: d }; }
+    const [cx, cy] = f([o.cx, o.cy]);
+    if (o.t === 'C') return { ...o, cx, cy };
+    return { ...o, cx, cy, a1: o.a1 + rot, a2: o.a2 + rot };
+  }
+
+  // Coloca geometría normalizada (w,h) en x,y con rotación 90° opcional
+  function place(geo, w, h, x, y, rotated) {
+    if (!rotated) return geo.map(o => transform(o, p => [p[0] + x, p[1] + y], 0));
+    // rotar 90° antihorario: (px,py) -> (h - py, px)
+    return geo.map(o => transform(o, p => [x + h - p[1], y + p[0]], 90));
+  }
+
+  // ---------- Datos del nombre de archivo ----------
+  // "S00000 - Cliente - LAC 2 mm - estante corto ... - x6.dxf"
+  function parseName(fname) {
+    const base = fname.replace(/\.dxf$/i, '').replace(/^[0-9a-f]{8}-/i, '').replace(/_/g, ' ');
+    const info = { name: base, qty: 1, material: null, thickness: null, client: null };
+    const q = base.match(/(?:^|[\s-])x\s*(\d+)\s*$/i) || base.match(/(\d+)\s*(?:u|unid|pzas?|piezas?)\b/i);
+    if (q) info.qty = parseInt(q[1], 10);
+    const m = base.match(/\b(LAF|LAC|INOX(?:\s*30[46])?|GALV\w*|ALU\w*|SEMILLA(?:\s+DE\s+MEL[OÓ]N)?)\b/i);
+    if (m) {
+      const t = m[1].toUpperCase();
+      info.material = t.startsWith('INOX') ? 'Inox 304' : t.startsWith('SEMILLA') ? 'Semilla de melón' : t.startsWith('GALV') ? 'Galvanizado' : t.startsWith('ALU') ? 'Aluminio' : t;
+    }
+    const th = base.match(/(\d+(?:[.,\s]\d+)?)\s*mm\b/i);
+    if (th) info.thickness = parseFloat(th[1].replace(/[,\s]/, '.'));
+    const parts = base.split(/\s+-\s+/);
+    if (parts.length >= 3) { info.client = parts[0] + ' - ' + parts[1]; info.label = parts.slice(3, -1).join(' - ') || parts[2]; }
+    else info.label = base;
+    if (parts.length >= 4) info.label = parts.slice(3, parts.length - (q ? 1 : 0)).join(' - ');
+    return info;
+  }
+
+  // ---------- Nesting (MaxRects, mejor ajuste por lado corto, con rotación 90°) ----------
+  function nest(parts, sheetW, sheetH, opts) {
+    const gap = opts.gap, margin = opts.margin, allowRotate = opts.rotate !== false;
+    const W = sheetW - 2 * margin + gap, H = sheetH - 2 * margin + gap;
+    const items = [];
+    for (const p of parts) for (let k = 0; k < p.qty; k++) items.push({ part: p, idx: k + 1, w: p.w + gap, h: p.h + gap });
+    items.sort((a, b) => (b.w * b.h) - (a.w * a.h) || Math.max(b.w, b.h) - Math.max(a.w, a.h));
+    const sheets = []; const unplaced = [];
+    const newSheet = () => ({ free: [{ x: 0, y: 0, w: W, h: H }], placed: [] });
+    for (const it of items) {
+      const fitsEmpty = (it.w <= W && it.h <= H) || (allowRotate && it.h <= W && it.w <= H);
+      if (!fitsEmpty) { unplaced.push(it); continue; }
+      let done = false;
+      for (const s of sheets) { if (tryPlace(s, it, allowRotate)) { done = true; break; } }
+      if (!done) { const s = newSheet(); sheets.push(s); tryPlace(s, it, allowRotate); }
+    }
+    return {
+      W: sheetW, H: sheetH, gap, margin,
+      sheets: sheets.map(s => {
+        const placed = s.placed.map(pl => ({ ...pl, x: pl.x + margin, y: pl.y + margin }));
+        const used = placed.reduce((a, pl) => a + pl.part.area, 0);
+        return { placed, used, util: used / (sheetW * sheetH) };
+      }),
+      unplaced: unplaced.map(u => u.part),
+    };
+  }
+
+  function tryPlace(s, it, allowRotate) {
+    let best = null;
+    for (const f of s.free) {
+      for (const rot of allowRotate ? [false, true] : [false]) {
+        const w = rot ? it.h : it.w, h = rot ? it.w : it.h;
+        if (w <= f.w + 1e-6 && h <= f.h + 1e-6) {
+          const ss = Math.min(f.w - w, f.h - h), ls = Math.max(f.w - w, f.h - h);
+          // preferir abajo-izquierda para dejar el retazo compacto
+          const score = [ss, ls, f.y, f.x];
+          if (!best || cmp(score, best.score) < 0) best = { x: f.x, y: f.y, w, h, rot, score };
+        }
+      }
+    }
+    if (!best) return false;
+    s.placed.push({ part: it.part, idx: it.idx, x: best.x, y: best.y, rot: best.rot, w: best.w - (it.w - it.part.w), h: best.h - (it.h - it.part.h) });
+    splitFree(s, best);
+    return true;
+  }
+  const cmp = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+
+  function splitFree(s, r) {
+    const out = [];
+    for (const f of s.free) {
+      if (r.x >= f.x + f.w || r.x + r.w <= f.x || r.y >= f.y + f.h || r.y + r.h <= f.y) { out.push(f); continue; }
+      if (r.x > f.x) out.push({ x: f.x, y: f.y, w: r.x - f.x, h: f.h });
+      if (r.x + r.w < f.x + f.w) out.push({ x: r.x + r.w, y: f.y, w: f.x + f.w - r.x - r.w, h: f.h });
+      if (r.y > f.y) out.push({ x: f.x, y: f.y, w: f.w, h: r.y - f.y });
+      if (r.y + r.h < f.y + f.h) out.push({ x: f.x, y: r.y + r.h, w: f.w, h: f.y + f.h - r.y - r.h });
+    }
+    // quitar contenidos
+    s.free = out.filter((a, i) => a.w > 1e-6 && a.h > 1e-6 && !out.some((b, j) => j !== i &&
+      a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h && (j < i || !(b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h))));
+  }
+
+  // Geometría de una placa ya ubicada
+  function sheetGeometry(sheet) {
+    const out = [];
+    for (const pl of sheet.placed) for (const o of place(pl.part.geo, pl.part.w, pl.part.h, pl.x, pl.y, pl.rot)) out.push(o);
+    return out;
+  }
+
+  // ---------- Salida DXF (R12) ----------
+  function toDXF(geo, sheetW, sheetH) {
+    const L = [];
+    const p = (c, v) => L.push(String(c), String(v));
+    const f = n => (Math.round(n * 10000) / 10000).toFixed(4);
+    p(0, 'SECTION'); p(2, 'HEADER'); p(9, '$ACADVER'); p(1, 'AC1009'); p(9, '$INSUNITS'); p(70, 4); p(0, 'ENDSEC');
+    p(0, 'SECTION'); p(2, 'TABLES'); p(0, 'TABLE'); p(2, 'LAYER'); p(70, 3);
+    for (const [n, col] of [['CORTE', 7], ['BEND', 1], ['PLACA', 8]]) { p(0, 'LAYER'); p(2, n); p(70, 0); p(62, col); p(6, 'CONTINUOUS'); }
+    p(0, 'ENDTAB'); p(0, 'ENDSEC');
+    p(0, 'SECTION'); p(2, 'ENTITIES');
+    const line = (layer, x1, y1, x2, y2) => { p(0, 'LINE'); p(8, layer); p(10, f(x1)); p(20, f(y1)); p(30, '0.0'); p(11, f(x2)); p(21, f(y2)); p(31, '0.0'); };
+    if (sheetW) { line('PLACA', 0, 0, sheetW, 0); line('PLACA', sheetW, 0, sheetW, sheetH); line('PLACA', sheetW, sheetH, 0, sheetH); line('PLACA', 0, sheetH, 0, 0); }
+    for (const o of geo) {
+      const layer = o.kind === 'bend' ? 'BEND' : o.kind === 'other' ? o.layer : 'CORTE';
+      if (o.t === 'L') line(layer, o.x1, o.y1, o.x2, o.y2);
+      else if (o.t === 'C') { p(0, 'CIRCLE'); p(8, layer); p(10, f(o.cx)); p(20, f(o.cy)); p(30, '0.0'); p(40, f(o.r)); }
+      else { p(0, 'ARC'); p(8, layer); p(10, f(o.cx)); p(20, f(o.cy)); p(30, '0.0'); p(40, f(o.r)); p(50, f(((o.a1 % 360) + 360) % 360)); p(51, f(((o.a2 % 360) + 360) % 360)); }
+    }
+    p(0, 'ENDSEC'); p(0, 'EOF');
+    return L.join('\r\n') + '\r\n';
+  }
+
+  // ---------- Documento de páginas (se dibuja a PDF y a SVG) ----------
+  // Cada página: { w, h, ops: [...] } en puntos, origen arriba-izquierda.
+  // ops: {op:'line',x1,y1,x2,y2,color,width,dash} | {op:'poly',pts,color,width,dash} | {op:'rect',x,y,w,h,stroke,fill,width}
+  //      {op:'text',x,y,s,size,bold,color,align}
+  const COLORS = { cut: [0, 0, 0], bend: [0.85, 0.1, 0.1], sheet: [0.55, 0.55, 0.55], other: [0.1, 0.4, 0.85], muted: [0.4, 0.4, 0.4] };
+
+  function drawGeo(ops, geo, tx) {
+    // tx: (x,y mm) -> [px,py] pt
+    for (const o of geo) {
+      const color = COLORS[o.kind] || COLORS.cut;
+      const dash = o.kind === 'bend' ? [6, 3] : null;
+      const width = o.kind === 'bend' ? 0.6 : 0.5;
+      if (o.t === 'L') { const [a, b] = tx(o.x1, o.y1), [c, d] = tx(o.x2, o.y2); ops.push({ op: 'line', x1: a, y1: b, x2: c, y2: d, color, width, dash }); }
+      else ops.push({ op: 'poly', pts: arcPoints(o).map(([x, y]) => tx(x, y)), color, width, dash });
+    }
+  }
+
+  function buildDocument(job) {
+    // job: { result, parts, material, thickness, sheetName, date }
+    const { result, parts } = job;
+    const PW = 842, PH = 595, M = 36;
+    const pages = [];
+    const header = (ops, title, sub) => {
+      ops.push({ op: 'text', x: M, y: M, s: title, size: 15, bold: true });
+      ops.push({ op: 'text', x: PW - M, y: M, s: job.date, size: 9, color: COLORS.muted, align: 'right' });
+      if (sub) ops.push({ op: 'text', x: M, y: M + 16, s: sub, size: 9.5, color: COLORS.muted });
+      ops.push({ op: 'line', x1: M, y1: M + 24, x2: PW - M, y2: M + 24, color: [0.8, 0.8, 0.8], width: 0.5 });
+    };
+    const matTxt = `${job.material || 'Material sin definir'}${job.thickness ? ' ' + String(job.thickness).replace('.', ',') + ' mm' : ''}`;
+    const nSheets = result.sheets.length;
+    const totalUsed = result.sheets.reduce((a, s) => a + s.used, 0);
+    const util = nSheets ? totalUsed / (nSheets * result.W * result.H) : 0;
+
+    // Página 1: resumen
+    {
+      const ops = [];
+      header(ops, 'Optimización de cortes', `${matTxt} · Placa ${result.W} x ${result.H} mm · Separación ${result.gap} mm · Margen ${result.margin} mm`);
+      let y = M + 52;
+      const kpi = (x, label, val) => { ops.push({ op: 'text', x, y, s: label, size: 9, color: COLORS.muted }); ops.push({ op: 'text', x, y: y + 20, s: val, size: 18, bold: true }); };
+      kpi(M, 'Placas', String(nSheets));
+      kpi(M + 150, 'Aprovechamiento', pct(util));
+      kpi(M + 320, 'Piezas', String(parts.reduce((a, p) => a + p.qty, 0)));
+      kpi(M + 450, 'Retazo total', `${fmt((nSheets * result.W * result.H - totalUsed) / 1e6, 2)} m²`);
+      y += 56;
+      const cols = [M, M + 330, M + 420, M + 500, M + 590, M + 680];
+      const heads = ['Pieza', 'Cantidad', 'Ancho', 'Alto', 'Plegados', 'Placas'];
+      heads.forEach((h, i) => ops.push({ op: 'text', x: cols[i], y, s: h, size: 9, bold: true }));
+      y += 6; ops.push({ op: 'line', x1: M, y1: y, x2: PW - M, y2: y, color: [0.8, 0.8, 0.8], width: 0.5 }); y += 14;
+      for (const p of parts) {
+        if (y > PH - M - 20) break;
+        const where = result.sheets.map((s, i) => s.placed.some(pl => pl.part === p) ? i + 1 : null).filter(Boolean).join(', ');
+        const row = [trunc(p.label, 60), String(p.qty), `${fmt(p.w)} mm`, `${fmt(p.h)} mm`, String(p.bends), where || '—'];
+        row.forEach((s, i) => ops.push({ op: 'text', x: cols[i], y, s, size: 9 }));
+        y += 15;
+      }
+      if (result.unplaced.length) {
+        y += 8;
+        const names = [...new Set(result.unplaced.map(p => p.label))].join(', ');
+        ops.push({ op: 'text', x: M, y, s: `No entran en la placa: ${trunc(names, 120)}`, size: 9.5, bold: true, color: COLORS.bend });
+      }
+      legend(ops, M, PH - M);
+      pages.push({ w: PW, h: PH, ops });
+    }
+
+    // Una página por placa
+    result.sheets.forEach((s, i) => {
+      const ops = [];
+      header(ops, `Placa ${i + 1} de ${nSheets}`, `${matTxt} · ${result.W} x ${result.H} mm · ${s.placed.length} piezas · Aprovechamiento ${pct(s.util)}`);
+      const top = M + 36, availW = PW - 2 * M - 44, availH = PH - top - M - 22;
+      const landscape = result.W >= result.H;
+      const sw = landscape ? result.W : result.H, sh = landscape ? result.H : result.W;
+      const k = Math.min(availW / sw, availH / sh);
+      const ox = M + (availW - sw * k) / 2, oy = top + (availH - sh * k) / 2;
+      const tx = landscape ? (x, y) => [ox + x * k, oy + (sh - y) * k] : (x, y) => [ox + y * k, oy + x * k];
+      ops.push({ op: 'rect', x: ox, y: oy, w: sw * k, h: sh * k, stroke: COLORS.sheet, fill: [0.97, 0.97, 0.97], width: 0.8 });
+      drawGeo(ops, Engine.sheetGeometry(s), tx);
+      s.placed.forEach(pl => {
+        const [cx, cy] = tx(pl.x + pl.w / 2, pl.y + pl.h / 2);
+        const sz = Math.max(5, Math.min(9, Math.min(pl.w, pl.h) * k / 4));
+        const fitChars = Math.max(4, Math.floor((landscape ? pl.w : pl.h) * k / (sz * 0.58)));
+        ops.push({ op: 'text', x: cx, y: cy, s: trunc(pl.part.label, fitChars), size: sz, bold: true, color: [0.15, 0.3, 0.6], align: 'center' });
+        ops.push({ op: 'text', x: cx, y: cy + sz + 1, s: `${fmt(pl.part.w)}x${fmt(pl.part.h)}${pl.rot ? ' (girada)' : ''}`, size: sz * 0.8, color: COLORS.muted, align: 'center' });
+      });
+      // cotas de placa
+      ops.push({ op: 'text', x: ox + sw * k / 2, y: oy + sh * k + 12, s: `${sw} mm`, size: 8, color: COLORS.muted, align: 'center' });
+      ops.push({ op: 'text', x: ox + sw * k + 4, y: oy + sh * k / 2, s: `${sh} mm`, size: 8, color: COLORS.muted });
+      legend(ops, M, PH - M);
+      pages.push({ w: PW, h: PH, ops });
+    });
+
+    // Una página por pieza con plegados acotados
+    for (const p of parts) {
+      const ops = [];
+      header(ops, trunc(p.label, 70), `${p.client ? p.client + ' · ' : ''}${matTxt} · ${fmt(p.w)} x ${fmt(p.h)} mm · Cantidad ${p.qty} · ${p.bends} plegado${p.bends === 1 ? '' : 's'}`);
+      const top = M + 60, availW = PW - 2 * M - 120, availH = PH - top - M - 50;
+      const k = Math.min(availW / p.w, availH / p.h);
+      const ox = M + 60 + (availW - p.w * k) / 2, oy = top + (availH - p.h * k) / 2;
+      const tx = (x, y) => [ox + x * k, oy + (p.h - y) * k];
+      drawGeo(ops, p.geo, tx);
+      // cotas generales
+      dimH(ops, tx(0, 0), tx(p.w, 0), 22, `${fmt(p.w)}`);
+      dimV(ops, tx(0, 0), tx(0, p.h), -22, `${fmt(p.h)}`);
+      // cotas de plegado: distancia desde el borde
+      for (const b of p.bendLines) {
+        if (b.dir === 'h') {
+          const [px, py] = tx(p.w, b.pos);
+          ops.push({ op: 'line', x1: px + 4, y1: py, x2: px + 26, y2: py, color: COLORS.bend, width: 0.4 });
+          ops.push({ op: 'text', x: px + 30, y: py + 3, s: `${fmt(b.pos)} mm`, size: 8.5, color: COLORS.bend });
+        } else if (b.dir === 'v') {
+          const [px, py] = tx(b.pos, p.h);
+          ops.push({ op: 'line', x1: px, y1: py - 4, x2: px, y2: py - 18, color: COLORS.bend, width: 0.4 });
+          ops.push({ op: 'text', x: px, y: py - 22, s: `${fmt(b.pos)} mm`, size: 8.5, color: COLORS.bend, align: 'center' });
+        }
+      }
+      legend(ops, M, PH - M);
+      pages.push({ w: PW, h: PH, ops });
+    }
+    return pages;
+  }
+
+  function dimH(ops, a, b, off, s) {
+    const y = a[1] + off, c = [0.3, 0.3, 0.3];
+    ops.push({ op: 'line', x1: a[0], y1: a[1] + 3, x2: a[0], y2: y + 3, color: c, width: 0.3 });
+    ops.push({ op: 'line', x1: b[0], y1: b[1] + 3, x2: b[0], y2: y + 3, color: c, width: 0.3 });
+    ops.push({ op: 'line', x1: a[0], y1: y, x2: b[0], y2: y, color: c, width: 0.4 });
+    ops.push({ op: 'text', x: (a[0] + b[0]) / 2, y: y + 11, s: s + ' mm', size: 9, align: 'center' });
+  }
+  function dimV(ops, a, b, off, s) {
+    const x = a[0] + off, c = [0.3, 0.3, 0.3];
+    ops.push({ op: 'line', x1: a[0] - 3, y1: a[1], x2: x - 3, y2: a[1], color: c, width: 0.3 });
+    ops.push({ op: 'line', x1: b[0] - 3, y1: b[1], x2: x - 3, y2: b[1], color: c, width: 0.3 });
+    ops.push({ op: 'line', x1: x, y1: a[1], x2: x, y2: b[1], color: c, width: 0.4 });
+    ops.push({ op: 'text', x: x - 4, y: (a[1] + b[1]) / 2 + 3, s: s + ' mm', size: 9, align: 'right' });
+  }
+  function legend(ops, x, y) {
+    ops.push({ op: 'line', x1: x, y1: y - 3, x2: x + 24, y2: y - 3, color: COLORS.cut, width: 0.8 });
+    ops.push({ op: 'text', x: x + 30, y, s: 'Corte', size: 8.5 });
+    ops.push({ op: 'line', x1: x + 80, y1: y - 3, x2: x + 104, y2: y - 3, color: COLORS.bend, width: 0.8, dash: [6, 3] });
+    ops.push({ op: 'text', x: x + 110, y, s: 'Plegado', size: 8.5 });
+  }
+
+  const fmt = (n, d) => { const v = d != null ? n.toFixed(d) : (Math.round(n * 10) / 10).toString(); return v.replace('.', ','); };
+  const pct = u => `${(u * 100).toFixed(1).replace('.', ',')} %`;
+  const trunc = (s, n) => s.length > n ? s.slice(0, n - 1) + '…' : s;
+  const shortLabel = p => trunc(p.label, 28);
+
+  // ---------- PDF propio (vectorial, Helvetica) ----------
+  function toPDF(pages) {
+    const enc = s => s.replace(/[\\()]/g, m => '\\' + m);
+    const toLatin1 = s => s.replace(/[^\x00-\xff]/g, ch => ({ '…': '...', '—': '-', '²': '\xb2', '·': '\xb7' }[ch] || '?'));
+    const objs = [];
+    const add = s => { objs.push(s); return objs.length; };
+    const catalogId = add(null), pagesId = add(null);
+    const fontR = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+    const fontB = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+    const kids = [];
+    const n = v => (Math.round(v * 100) / 100).toString();
+    for (const pg of pages) {
+      const H = pg.h; const c = [];
+      const rgb = (col, stroke) => `${col.map(n).join(' ')} ${stroke ? 'RG' : 'rg'}`;
+      for (const o of pg.ops) {
+        if (o.op === 'line' || o.op === 'poly') {
+          const pts = o.op === 'line' ? [[o.x1, o.y1], [o.x2, o.y2]] : o.pts;
+          c.push(rgb(o.color || [0, 0, 0], true), `${n(o.width || 0.5)} w`, o.dash ? `[${o.dash.join(' ')}] 0 d` : '[] 0 d');
+          c.push(pts.map((p, i) => `${n(p[0])} ${n(H - p[1])} ${i ? 'l' : 'm'}`).join(' ') + ' S');
+        } else if (o.op === 'rect') {
+          if (o.fill) c.push(rgb(o.fill, false), `${n(o.x)} ${n(H - o.y - o.h)} ${n(o.w)} ${n(o.h)} re f`);
+          if (o.stroke) c.push(rgb(o.stroke, true), `${n(o.width || 0.5)} w [] 0 d`, `${n(o.x)} ${n(H - o.y - o.h)} ${n(o.w)} ${n(o.h)} re S`);
+        } else if (o.op === 'text') {
+          const s = toLatin1(o.s);
+          const w = textWidth(s, o.size, o.bold);
+          const x = o.align === 'center' ? o.x - w / 2 : o.align === 'right' ? o.x - w : o.x;
+          c.push(rgb(o.color || [0.1, 0.1, 0.1], false), `BT /${o.bold ? 'F2' : 'F1'} ${n(o.size)} Tf ${n(x)} ${n(H - o.y)} Td (${enc(s)}) Tj ET`);
+        }
+      }
+      const stream = c.join('\n');
+      const contId = add(`<< /Length ${latin1Len(stream)} >>\nstream\n${stream}\nendstream`);
+      kids.push(add(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${pg.w} ${pg.h}] /Resources << /Font << /F1 ${fontR} 0 R /F2 ${fontB} 0 R >> >> /Contents ${contId} 0 R >>`));
+    }
+    objs[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
+    objs[pagesId - 1] = `<< /Type /Pages /Kids [${kids.map(k => k + ' 0 R').join(' ')}] /Count ${kids.length} >>`;
+    let out = '%PDF-1.4\n%\xe2\xe3\xcf\xd3\n';
+    const offs = [];
+    objs.forEach((o, i) => { offs.push(latin1Len(out)); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+    const xref = latin1Len(out);
+    out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offs.map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('');
+    out += `trailer\n<< /Size ${objs.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xref}\n%%EOF`;
+    const bytes = new Uint8Array(out.length);
+    for (let i = 0; i < out.length; i++) bytes[i] = out.charCodeAt(i) & 0xff;
+    return bytes;
+  }
+  const latin1Len = s => s.length;
+
+  // Anchos aproximados de Helvetica (por 1000)
+  const HW = (() => {
+    const w = {}; const set = (chars, v) => { for (const ch of chars) w[ch] = v; };
+    set(' ', 278); set('ijl|', 222); set('frt()[]-', 333); set('Iíì', 278); set('.,:;\'!', 278);
+    set('abcdeghnopqsuvxyzáéóúñ0123456789$', 556); set('kJ', 500); set('mw', 833); set('W', 944); set('M', 833);
+    set('ABEKPSVXYÁÉ', 667); set('CDHNRUwÓ', 722); set('FTZL', 611); set('GOQ', 778); set('%', 889); set('x', 500);
+    return w;
+  })();
+  function textWidth(s, size, bold) {
+    let t = 0; for (const ch of s) t += HW[ch] || 556;
+    return t * size / 1000 * (bold ? 1.05 : 1);
+  }
+
+  // ---------- SVG para vista previa ----------
+  function pageToSVG(pg) {
+    const col = c => `rgb(${c.map(v => Math.round(v * 255)).join(',')})`;
+    const esc = s => s.replace(/[&<>]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[m]));
+    const parts = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${pg.w} ${pg.h}"><rect width="${pg.w}" height="${pg.h}" fill="#fff"/>`];
+    for (const o of pg.ops) {
+      const dash = o.dash ? ` stroke-dasharray="${o.dash.join(' ')}"` : '';
+      if (o.op === 'line') parts.push(`<line x1="${o.x1}" y1="${o.y1}" x2="${o.x2}" y2="${o.y2}" stroke="${col(o.color || [0, 0, 0])}" stroke-width="${o.width || 0.5}"${dash}/>`);
+      else if (o.op === 'poly') parts.push(`<polyline fill="none" points="${o.pts.map(p => p.join(',')).join(' ')}" stroke="${col(o.color || [0, 0, 0])}" stroke-width="${o.width || 0.5}"${dash}/>`);
+      else if (o.op === 'rect') parts.push(`<rect x="${o.x}" y="${o.y}" width="${o.w}" height="${o.h}" fill="${o.fill ? col(o.fill) : 'none'}" stroke="${o.stroke ? col(o.stroke) : 'none'}" stroke-width="${o.width || 0.5}"/>`);
+      else if (o.op === 'text') parts.push(`<text x="${o.x}" y="${o.y}" font-family="Helvetica,Arial,sans-serif" font-size="${o.size}"${o.bold ? ' font-weight="bold"' : ''} fill="${col(o.color || [0.1, 0.1, 0.1])}" text-anchor="${o.align === 'center' ? 'middle' : o.align === 'right' ? 'end' : 'start'}">${esc(o.s)}</text>`);
+    }
+    parts.push('</svg>');
+    return parts.join('');
+  }
+
+
+  // ---------- ZIP sin compresión ----------
+  const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const crc32 = b => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  function toZip(files) {
+    const te = new TextEncoder(); const chunks = []; const central = []; let off = 0;
+    const u16 = v => [v & 255, (v >>> 8) & 255], u32 = v => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+    for (const f of files) {
+      const name = te.encode(f.name); const data = typeof f.data === 'string' ? te.encode(f.data) : f.data;
+      const crc = crc32(data);
+      const head = [...u32(0x04034b50), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(name.length), ...u16(0)];
+      chunks.push(new Uint8Array(head), name, data);
+      central.push(new Uint8Array([...u32(0x02014b50), ...u16(20), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(name.length), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(off)]), name);
+      off += head.length + name.length + data.length;
+    }
+    const cdSize = central.reduce((a, c) => a + c.length, 0);
+    const end = new Uint8Array([...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(files.length), ...u16(files.length), ...u32(cdSize), ...u32(off), ...u16(0)]);
+    const all = [...chunks, ...central, end]; const total = all.reduce((a, c) => a + c.length, 0);
+    const out = new Uint8Array(total); let p = 0; for (const c of all) { out.set(c, p); p += c.length; }
+    return out;
+  }
+
+  // ---------- Construir una pieza desde un archivo ----------
+  function makePart(fname, text, id) {
+    const raw = parseDXF(text);
+    if (!raw.length) throw new Error('El archivo no tiene líneas, arcos ni polilíneas legibles');
+    const geo = normalize(raw).map(o => ({ ...o, kind: layerKind(o.layer) }));
+    const cutGeo = geo.filter(o => o.kind === 'cut');
+    const b = bbox(cutGeo.length ? cutGeo : geo);
+    const info = parseName(fname);
+    const bendLines = geo.filter(o => o.kind === 'bend' && o.t === 'L').map(o =>
+      Math.abs(o.y1 - o.y2) < 0.01 ? { dir: 'h', pos: o.y1 } : Math.abs(o.x1 - o.x2) < 0.01 ? { dir: 'v', pos: o.x1 } : { dir: 'd', pos: 0 });
+    return {
+      id, file: fname, ...info, geo, w: b.w, h: b.h, area: b.w * b.h,
+      bends: geo.filter(o => o.kind === 'bend').length, bendLines,
+    };
+  }
+
+  return { toZip, parseDXF, parseName, makePart, nest, sheetGeometry, toDXF, buildDocument, toPDF, pageToSVG, bbox };
+})();
+
+
+
+</script>
+<script>
+{
+const SAMPLES = [{"name": "Ejemplo - Cliente - LAC 2 mm - estante largo 1020 desarrollo 1020x396 - x2.dxf", "text": "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n2\n0\nLAYER\n2\nCORTE\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nLAYER\n2\nBEND\n70\n0\n62\n1\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nCORTE\n10\n0.0000\n20\n0.0000\n30\n0.0\n11\n1020.0000\n21\n0.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n1020.0000\n20\n0.0000\n30\n0.0\n11\n1020.0000\n21\n396.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n1020.0000\n20\n396.0000\n30\n0.0\n11\n0.0000\n21\n396.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n0.0000\n20\n396.0000\n30\n0.0\n11\n0.0000\n21\n0.0000\n31\n0.0\n0\nLINE\n8\nBEND\n10\n0.0000\n20\n48.1000\n30\n0.0\n11\n1020.0000\n21\n48.1000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n9.0000\n20\n355.0000\n30\n0.0\n11\n31.0000\n21\n355.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n31.0000\n20\n355.0000\n30\n0.0\n11\n31.0000\n21\n377.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n31.0000\n20\n377.0000\n30\n0.0\n11\n9.0000\n21\n377.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n9.0000\n20\n377.0000\n30\n0.0\n11\n9.0000\n21\n355.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n989.0000\n20\n355.0000\n30\n0.0\n11\n1011.0000\n21\n355.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n1011.0000\n20\n355.0000\n30\n0.0\n11\n1011.0000\n21\n377.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n1011.0000\n20\n377.0000\n30\n0.0\n11\n989.0000\n21\n377.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n989.0000\n20\n377.0000\n30\n0.0\n11\n989.0000\n21\n355.0000\n31\n0.0\n0\nENDSEC\n0\nEOF\n"}, {"name": "Ejemplo - Cliente - LAC 2 mm - estante corto 480 desarrollo 480x396 - x6.dxf", "text": "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n2\n0\nLAYER\n2\nCORTE\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nLAYER\n2\nBEND\n70\n0\n62\n1\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nCORTE\n10\n0.0000\n20\n0.0000\n30\n0.0\n11\n480.0000\n21\n0.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n480.0000\n20\n0.0000\n30\n0.0\n11\n480.0000\n21\n396.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n480.0000\n20\n396.0000\n30\n0.0\n11\n0.0000\n21\n396.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n0.0000\n20\n396.0000\n30\n0.0\n11\n0.0000\n21\n0.0000\n31\n0.0\n0\nLINE\n8\nBEND\n10\n0.0000\n20\n48.1000\n30\n0.0\n11\n480.0000\n21\n48.1000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n9.0000\n20\n355.0000\n30\n0.0\n11\n31.0000\n21\n355.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n31.0000\n20\n355.0000\n30\n0.0\n11\n31.0000\n21\n377.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n31.0000\n20\n377.0000\n30\n0.0\n11\n9.0000\n21\n377.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n9.0000\n20\n377.0000\n30\n0.0\n11\n9.0000\n21\n355.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n449.0000\n20\n355.0000\n30\n0.0\n11\n471.0000\n21\n355.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n471.0000\n20\n355.0000\n30\n0.0\n11\n471.0000\n21\n377.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n471.0000\n20\n377.0000\n30\n0.0\n11\n449.0000\n21\n377.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n449.0000\n20\n377.0000\n30\n0.0\n11\n449.0000\n21\n355.0000\n31\n0.0\n0\nENDSEC\n0\nEOF\n"}, {"name": "Ejemplo - Cliente - LAC 3,2 mm - placa base 80x80 - x4.dxf", "text": "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n2\n0\nLAYER\n2\nCORTE\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nLAYER\n2\nBEND\n70\n0\n62\n1\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nCORTE\n10\n0.0000\n20\n0.0000\n30\n0.0\n11\n80.0000\n21\n0.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n80.0000\n20\n0.0000\n30\n0.0\n11\n80.0000\n21\n80.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n80.0000\n20\n80.0000\n30\n0.0\n11\n0.0000\n21\n80.0000\n31\n0.0\n0\nLINE\n8\nCORTE\n10\n0.0000\n20\n80.0000\n30\n0.0\n11\n0.0000\n21\n0.0000\n31\n0.0\n0\nENDSEC\n0\nEOF\n"}];
+const SHEETS = [[2440, 1220], [3000, 1500], [2000, 1000]];
+const MATERIALS = [
+  ['LAF', 1.25, 'C18'], ['LAF', 1.6, 'C16'], ['LAF', 2, 'C14'],
+  ['LAC', 3.2, ''], ['LAC', 4.7, '3/16"'],
+  ['Inox 304', 0.8, ''], ['Inox 304', 1.5, ''], ['Inox 304', 2, ''],
+  ['Semilla de melón', 1.21, 'C18'],
+];
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+const num = n => (Math.round(n * 10) / 10).toString().replace('.', ',');
+const matKey = (m, t) => `${m}|${t}`;
+
+let parts = [], nextId = 1, result = null, pages = [], cur = 0, isSample = true, chosenMat = null;
+
+function addFile(name, text) {
+  try { parts.push(Engine.makePart(name, text, nextId++)); }
+  catch (e) { flash(`No pude leer ${name}: ${e.message}`); }
+}
+SAMPLES.forEach(s => addFile(s.name, s.text));
+
+// ---- selects ----
+$('sheet').innerHTML = SHEETS.map((s, i) => `<option value="${i}">${s[1]} x ${s[0]} mm</option>`).join('');
+function matOptions() {
+  const opts = MATERIALS.map(([m, t, c]) => ({ m, t, label: `${m} ${num(t)} mm${c ? ' (' + c + ')' : ''}` }));
+  for (const p of parts) if (p.material && p.thickness && !opts.some(o => o.m === p.material && Math.abs(o.t - p.thickness) < 0.05))
+    opts.push({ m: p.material, t: p.thickness, label: `${p.material} ${num(p.thickness)} mm (del archivo)` });
+  const counts = {}; for (const p of parts) if (p.material) { const o = opts.find(o => o.m === p.material && Math.abs(o.t - p.thickness) < 0.05); if (o) counts[matKey(o.m, o.t)] = (counts[matKey(o.m, o.t)] || 0) + p.qty; }
+  if (!chosenMat || !opts.some(o => matKey(o.m, o.t) === chosenMat)) {
+    const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+    chosenMat = best ? best[0] : 'all';
+  }
+  $('mat').innerHTML = `<option value="all">Todas las piezas</option>` + opts.map(o => {
+    const k = matKey(o.m, o.t), n = counts[k];
+    return `<option value="${esc(k)}"${k === chosenMat ? ' selected' : ''}>${esc(o.label)}${n ? ` · ${n} pzas` : ''}</option>`;
+  }).join('');
+  if (chosenMat === 'all') $('mat').value = 'all';
+}
+const included = p => {
+  if (chosenMat === 'all') return true;
+  if (!p.material) return true;
+  const [m, t] = chosenMat.split('|');
+  return p.material === m && Math.abs(p.thickness - parseFloat(t)) < 0.05;
+};
+
+// ---- archivos ----
+function renderFiles() {
+  $('nfiles').textContent = parts.length ? `${parts.length}` : '';
+  $('sampleNote').hidden = !isSample || !parts.length;
+  $('files').innerHTML = parts.length ? parts.map(p => {
+    const on = included(p);
+    const tags = [p.material ? `<span class="tag">${esc(p.material)} ${p.thickness ? num(p.thickness) + ' mm' : ''}</span>` : `<span class="tag warn">sin material</span>`,
+      p.bends ? `<span class="tag">${p.bends} plegado${p.bends > 1 ? 's' : ''}</span>` : ''].join('');
+    return `<li class="${on ? '' : 'off'}" data-id="${p.id}">
+      <div class="nm" title="${esc(p.file)}">${esc(p.label)}</div>
+      <div class="qty"><input type="number" min="0" value="${p.qty}" aria-label="Cantidad de ${esc(p.label)}"><button class="x" aria-label="Quitar ${esc(p.label)}">✕</button></div>
+      <div class="meta">${num(p.w)} x ${num(p.h)} mm ${tags}${on ? '' : '<br>Otro material o espesor: no entra en este nesting'}</div></li>`;
+  }).join('') : '<li style="border:0;color:var(--muted)">Todavía no hay archivos.</li>';
+}
+$('files').addEventListener('input', e => {
+  if (e.target.type !== 'number') return;
+  const p = parts.find(p => p.id == e.target.closest('li').dataset.id);
+  p.qty = Math.max(0, parseInt(e.target.value, 10) || 0); run(false);
+});
+$('files').addEventListener('click', e => {
+  if (!e.target.classList.contains('x')) return;
+  parts = parts.filter(p => p.id != e.target.closest('li').dataset.id); run();
+});
+
+function readFiles(list) {
+  const fs = [...list].filter(f => /\.dxf$/i.test(f.name));
+  if (!fs.length) { flash('Solo se aceptan archivos .dxf'); return; }
+  if (isSample) { parts = []; isSample = false; chosenMat = null; }
+  Promise.all(fs.map(f => f.text().then(t => addFile(f.name, t)))).then(() => run());
+}
+const drop = $('drop');
+drop.addEventListener('click', () => $('pick').click());
+drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('pick').click(); } });
+$('pick').addEventListener('change', e => { readFiles(e.target.files); e.target.value = ''; });
+['dragenter', 'dragover'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop' || !e.relatedTarget) drop.classList.remove('over'); }));
+document.addEventListener('drop', e => { if (e.dataTransfer && e.dataTransfer.files.length) readFiles(e.dataTransfer.files); });
+document.addEventListener('paste', e => {
+  const cd = e.clipboardData; if (!cd) return;
+  if (cd.files && cd.files.length) { e.preventDefault(); readFiles(cd.files); return; }
+  const t = cd.getData('text');
+  if (t && /SECTION/.test(t) && /ENTITIES/.test(t)) {
+    e.preventDefault(); if (isSample) { parts = []; isSample = false; chosenMat = null; }
+    addFile(`pegado ${nextId}.dxf`, t); run();
+  }
+});
+
+// ---- nesting ----
+['sheet', 'gap', 'margin', 'rot'].forEach(id => $(id).addEventListener('change', () => run(false)));
+$('mat').addEventListener('change', e => { chosenMat = e.target.value; run(false); });
+
+function run(rebuildMat = true) {
+  if (rebuildMat) matOptions();
+  renderFiles();
+  const [W, H] = SHEETS[+$('sheet').value];
+  const use = parts.filter(p => included(p) && p.qty > 0);
+  result = Engine.nest(use, W, H, { gap: +$('gap').value || 0, margin: +$('margin').value || 0, rotate: $('rot').checked });
+  cur = Math.min(cur, Math.max(0, result.sheets.length - 1));
+  const [m, t] = chosenMat === 'all' ? [null, null] : chosenMat.split('|');
+  pages = result.sheets.length ? Engine.buildDocument({ result, parts: use, material: m, thickness: t && parseFloat(t), date: new Date().toLocaleDateString('es-AR') }) : [];
+  renderStats(use); renderTabs(); drawSheet(); renderPages();
+}
+
+function renderStats(use) {
+  const n = result.sheets.length, used = result.sheets.reduce((a, s) => a + s.used, 0);
+  const util = n ? used / (n * result.W * result.H) : 0;
+  const pcs = use.reduce((a, p) => a + p.qty, 0);
+  $('stats').innerHTML = `<div>Placas<b>${n}</b></div><div>Aprovechamiento<b class="hot">${n ? num(util * 100) + ' %' : '—'}</b></div><div>Piezas<b>${pcs}</b></div><div>Retazo<b>${n ? ((n * result.W * result.H - used) / 1e6).toFixed(2).replace('.', ',') + ' m²' : '—'}</b></div>`;
+  const big = [...new Set(result.unplaced.map(p => p.label))];
+  $('warn').hidden = !big.length;
+  $('warn').textContent = big.length ? `No entran en esta placa: ${big.join(', ')}. Prueba con una chapa más grande.` : '';
+}
+function renderTabs() {
+  $('tabs').innerHTML = result.sheets.map((s, i) => `<button role="tab" aria-selected="${i === cur}" data-i="${i}">Placa ${i + 1} · ${num(s.util * 100)} %</button>`).join('');
+}
+$('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { cur = +b.dataset.i; renderTabs(); drawSheet(); } });
+
+function drawSheet() {
+  const svg = $('svg'), st = $('stage');
+  const s = result.sheets[cur];
+  $('empty').hidden = !!s;
+  if (!s) { svg.innerHTML = ''; $('empty').textContent = parts.length ? 'No hay piezas para este material y espesor. Cambia la selección de arriba.' : 'Sube DXF para ver el nesting.'; return; }
+  const Wp = st.clientWidth, Hp = st.clientHeight, pad = 28;
+  const k = Math.min((Wp - 2 * pad) / result.W, (Hp - 2 * pad) / result.H);
+  const ox = (Wp - result.W * k) / 2, oy = (Hp - result.H * k) / 2;
+  const X = x => (ox + x * k).toFixed(1), Y = y => (oy + (result.H - y) * k).toFixed(1);
+  const css = getComputedStyle(document.documentElement);
+  let h = `<rect x="${X(0)}" y="${Y(result.H)}" width="${(result.W * k).toFixed(1)}" height="${(result.H * k).toFixed(1)}" fill="var(--steel2)" stroke="var(--steel)" stroke-width="1.5" rx="2"/>`;
+  for (const pl of s.placed) {
+    h += `<rect x="${X(pl.x)}" y="${Y(pl.y + pl.h)}" width="${(pl.w * k).toFixed(1)}" height="${(pl.h * k).toFixed(1)}" fill="var(--panel)" opacity=".85"/>`;
+  }
+  for (const o of Engine.sheetGeometry(s)) {
+    const stroke = o.kind === 'bend' ? 'var(--laser)' : 'var(--ink)', dash = o.kind === 'bend' ? ' stroke-dasharray="6 4"' : '';
+    if (o.t === 'L') h += `<line x1="${X(o.x1)}" y1="${Y(o.y1)}" x2="${X(o.x2)}" y2="${Y(o.y2)}" stroke="${stroke}" stroke-width="${o.kind === 'bend' ? 1.2 : 1.1}"${dash}/>`;
+    else if (o.t === 'C') h += `<circle cx="${X(o.cx)}" cy="${Y(o.cy)}" r="${(o.r * k).toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="1.1"/>`;
+    else {
+      const a1 = o.a1 * Math.PI / 180, a2 = o.a2 * Math.PI / 180; let sw = o.a2 - o.a1; while (sw <= 0) sw += 360;
+      h += `<path d="M${X(o.cx + o.r * Math.cos(a1))} ${Y(o.cy + o.r * Math.sin(a1))} A${(o.r * k).toFixed(1)} ${(o.r * k).toFixed(1)} 0 ${sw > 180 ? 1 : 0} 0 ${X(o.cx + o.r * Math.cos(a2))} ${Y(o.cy + o.r * Math.sin(a2))}" fill="none" stroke="${stroke}" stroke-width="1.1"${dash}/>`;
+    }
+  }
+  for (const pl of s.placed) {
+    const w = pl.w * k, hh = pl.h * k; if (w < 40 || hh < 22) continue;
+    const fs = Math.max(10, Math.min(13, w / 14)); const chars = Math.floor(w / (fs * 0.6));
+    const lab = pl.part.label.length > chars ? pl.part.label.slice(0, chars - 1) + '…' : pl.part.label;
+    h += `<text x="${X(pl.x + pl.w / 2)}" y="${Y(pl.y + pl.h / 2)}" text-anchor="middle" font-size="${fs}" font-weight="600" fill="var(--blue)">${esc(lab)}</text>`;
+    h += `<text x="${X(pl.x + pl.w / 2)}" y="${(+Y(pl.y + pl.h / 2) + fs + 2).toFixed(1)}" text-anchor="middle" font-size="${fs - 1}" fill="var(--muted)">${num(pl.part.w)} x ${num(pl.part.h)}${pl.rot ? ' ↻' : ''}</text>`;
+  }
+  h += `<text x="${(ox + result.W * k / 2).toFixed(1)}" y="${(oy + result.H * k + 18).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--muted)">${result.W} mm</text>`;
+  h += `<text x="${(ox - 8).toFixed(1)}" y="${(oy + result.H * k / 2).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--muted)" transform="rotate(-90 ${(ox - 8).toFixed(1)} ${(oy + result.H * k / 2).toFixed(1)})">${result.H} mm</text>`;
+  svg.setAttribute('viewBox', `0 0 ${Wp} ${Hp}`);
+  svg.innerHTML = h;
+}
+const ro = new ResizeObserver(() => result && drawSheet()); ro.observe($('stage'));
+
+function renderPages() {
+  $('npages').textContent = pages.length ? `${pages.length} páginas` : '';
+  $('pages').innerHTML = pages.length ? pages.map(pg => `<div class="pg">${Engine.pageToSVG(pg)}</div>`).join('') : '<p style="color:var(--muted);line-height:1.5">El PDF aparece aquí cuando hay piezas en el nesting.</p>';
+  $('dlPdf').disabled = $('dlDxf').disabled = !pages.length;
+}
+
+// ---- descargas ----
+let dl = null;
+const getDl = async () => { if (dl) return dl; try { if (window.claude && window.claude.use) dl = await window.claude.use('downloads'); } catch (e) { dl = null; } return dl; };
+setTimeout(getDl, 0);
+function flash(t) { $('msg').textContent = t; }
+const baseName = () => {
+  const c = parts.find(p => included(p) && p.client); const m = chosenMat === 'all' ? 'todas' : chosenMat.replace('|', ' ').replace('.', ',') + ' mm';
+  return `Nesting ${c ? c.client + ' ' : ''}${m}`.replace(/[\\/:*?"<>|]/g, '');
+};
+async function save(filename, data) {
+  if (await getDl()) {
+    try { await dl.save({ filename, data }); flash(`Listo: ${filename}`); }
+    catch (e) { flash(e && e.code === 'declined' ? 'Descarga cancelada.' : `No se pudo descargar (${(e && e.code) || 'error'}).`); }
+    return;
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data])); a.download = filename; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); flash(`Listo: ${filename}`);
+}
+$('dlPdf').addEventListener('click', () => save(baseName() + '.pdf', Engine.toPDF(pages)));
+$('dlDxf').addEventListener('click', () => {
+  const files = result.sheets.map((s, i) => ({ name: `${baseName()} - placa ${i + 1} de ${result.sheets.length} - ${result.W}x${result.H}.dxf`, data: Engine.toDXF(Engine.sheetGeometry(s), result.W, result.H) }));
+  save(baseName() + ' - DXF.zip', Engine.toZip(files));
+});
+
+run();
+}
+</script>
+</body>
+</html>
