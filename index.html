@@ -54,6 +54,7 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .custom label.full{grid-column:1/-1}
 .custom input,.custom select,.bar .sz input{font:inherit;font-size:16px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);width:100%}
 .custom button{grid-column:1/-1}
+.matout{display:flex;align-items:center;min-height:38px;font-size:14px;color:var(--ink)}
 .bar .sz{display:flex;gap:6px;align-items:end}
 .bar .sz input{width:84px;font-size:15px;min-height:38px;background:var(--panel)}
 /* centro */
@@ -106,7 +107,7 @@ header p{margin:0;color:var(--muted);font-size:13px}
         <label>Ancho (mm)<input id="cW" type="number" min="1" step="0.1" required inputmode="decimal"></label>
         <label>Alto (mm)<input id="cH" type="number" min="1" step="0.1" required inputmode="decimal"></label>
         <label>Cantidad<input id="cQ" type="number" min="1" step="1" value="1" required></label>
-        <label>Material<select id="cMat"></select></label>
+        <label>Material<output id="cMat" class="matout"></output></label>
         <button class="btn main" type="submit">Agregar</button>
       </form>
     </details>
@@ -720,9 +721,8 @@ function matOptions() {
     return `<option value="${esc(k)}"${k === chosenMat ? ' selected' : ''}>${esc(o.label)}${n ? ` · ${n} pzas` : ''}</option>`;
   }).join('');
   if (chosenMat === 'all') $('mat').value = 'all';
-  const keep = $('cMat').value;
-  $('cMat').innerHTML = opts.map(o => `<option value="${esc(matKey(o.m, o.t))}">${esc(o.m)} ${numT(o.t)} mm</option>`).join('');
-  $('cMat').value = keep && [...$('cMat').options].some(x => x.value === keep) ? keep : (chosenMat !== 'all' ? chosenMat : $('cMat').options[0].value);
+  // los cortes a medida siempre van al nesting que se está viendo
+  $('cMat').textContent = chosenMat === 'all' ? 'El del nesting' : chosenMat.split('|')[0] + ' ' + numT(chosenMat.split('|')[1]) + ' mm';
 }
 const included = p => {
   if (chosenMat === 'all') return true;
@@ -759,11 +759,9 @@ $('customForm').addEventListener('submit', e => {
   e.preventDefault();
   const w = parseFloat($('cW').value), h = parseFloat($('cH').value), q = Math.max(1, parseInt($('cQ').value, 10) || 1);
   if (!(w > 0 && h > 0)) { flash('Pon ancho y alto mayores que cero.'); return; }
-  const [m, t] = $('cMat').value.split('|');
-  if (isSample) { parts = []; isSample = false; }
+  const [m, t] = chosenMat && chosenMat !== 'all' ? chosenMat.split('|') : [null, null];
   const label = $('cName').value.trim() || `Corte ${num(w)}x${num(h)}`;
-  parts.push(Engine.makeRect(label, w, h, q, m, parseFloat(t), nextId++));
-  chosenMat = $('cMat').value;
+  parts.push(Engine.makeRect(label, w, h, q, m, t ? parseFloat(t) : null, nextId++));
   $('cName').value = ''; $('cW').value = ''; $('cH').value = ''; $('cQ').value = 1; $('cW').focus();
   flash(`Agregado: ${label} x${q}`);
   run();
@@ -794,7 +792,7 @@ document.addEventListener('paste', e => {
 
 // ---- nesting ----
 ['sheet', 'sheetW', 'sheetH', 'gap', 'margin', 'rot'].forEach(id => $(id).addEventListener('change', () => run(false)));
-$('mat').addEventListener('change', e => { chosenMat = e.target.value; run(false); });
+$('mat').addEventListener('change', e => { chosenMat = e.target.value; run(); });
 
 function run(rebuildMat = true) {
   if (rebuildMat) matOptions();
