@@ -74,6 +74,10 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .pages{flex:1;overflow:auto;padding:12px;background:var(--steel2);display:flex;flex-direction:column;gap:10px}
 .pages .pg{background:#fff;border-radius:3px;box-shadow:0 1px 4px rgba(0,0,0,.18);line-height:0}
 .pages .pg svg{width:100%;height:auto}
+.usage{padding:12px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px}
+.usage b{font-size:34px;line-height:1;color:var(--laser);font-weight:700}
+.usage span{font-size:14px;line-height:1.35}
+.usage small{display:block;color:var(--muted);font-size:13px}
 .actions{padding:12px;display:grid;gap:8px;border-top:1px solid var(--line)}
 .btn{font:inherit;font-weight:600;font-size:14px;min-height:44px;border-radius:8px;border:1px solid var(--ink);background:var(--panel);color:var(--ink);cursor:pointer}
 .btn.main{background:var(--laser);border-color:var(--laser);color:#fff}
@@ -89,6 +93,7 @@ header p{margin:0;color:var(--muted);font-size:13px}
 <main class="app">
   <section class="col" aria-label="Archivos">
     <h2>Piezas <span id="nfiles"></span></h2>
+    <div class="usage" id="usage" aria-live="polite"></div>
     <div class="drop" id="drop" tabindex="0" role="button" aria-label="Elegir archivos DXF">
       <strong>Arrastra tus DXF aquí</strong>
       <small>o haz clic para elegirlos, o pégalos con Ctrl+V</small>
@@ -800,7 +805,7 @@ function run(rebuildMat = true) {
   result = Engine.nest(use, W, H, { gap: +$('gap').value || 0, margin: +$('margin').value || 0, rotate: $('rot').checked });
   const [m, t] = chosenMat === 'all' ? [null, null] : chosenMat.split('|');
   pages = result.sheets.length ? Engine.buildDocument({ result, parts: use, material: m, thickness: t && parseFloat(t), date: new Date().toLocaleDateString('es-AR') }) : [];
-  renderStats(use); drawSheet(); renderPages();
+  renderStats(use); drawSheet(); renderPages(); renderUsage(m, t);
 }
 
 function renderStats(use) {
@@ -862,6 +867,13 @@ function drawOne(s, i, ox, oy, k, multi) {
 }
 const ro = new ResizeObserver(() => result && drawSheet()); ro.observe($('stage'));
 
+function renderUsage(m, t) {
+  const n = result.sheets.length;
+  const mat = m ? `${esc(m)} ${numT(t)} mm` : 'Todas las piezas';
+  $('usage').innerHTML = n
+    ? `<b>${n}</b><span>${n === 1 ? 'placa en uso' : 'placas en uso'}<small>${result.H} x ${result.W} mm · ${mat}</small></span>`
+    : `<span>Sin placas en uso<small>Agrega piezas para calcular</small></span>`;
+}
 function renderPages() {
   $('npages').textContent = pages.length ? `${pages.length} páginas` : '';
   $('pages').innerHTML = pages.length ? pages.map(pg => `<div class="pg">${Engine.pageToSVG(pg)}</div>`).join('') : '<p style="color:var(--muted);line-height:1.5">El PDF aparece aquí cuando hay piezas en el nesting.</p>';
