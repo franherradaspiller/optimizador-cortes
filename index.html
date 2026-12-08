@@ -47,7 +47,11 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .files .bend select,.files .bend input{width:100%;font:inherit;font-size:15px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);text-align:left}
 .files .bend button[type=submit]{grid-column:1/-1;min-height:36px;font-size:13px}
 .files .bl{list-style:none;margin:4px 0 0;padding:0;font-size:12px;color:var(--ink)}
-.files .bl li{border:0;padding:2px 0;margin:0;display:flex;justify-content:space-between;align-items:center}
+.files .bl li{border:0;padding:3px 0;margin:0;display:flex;gap:4px;align-items:center;flex-wrap:wrap;border-top:1px solid var(--line)}
+.files .bl .bn{font-weight:700;color:var(--laser);min-width:14px}
+.files .bl input{width:62px;font-size:14px;padding:3px 4px;text-align:right}
+.files .bl input.ba{width:48px}
+.files .bl select{width:auto;font-size:13px;padding:3px 2px}
 .files input{width:54px;font:inherit;font-size:16px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);text-align:right}
 .x{border:0;background:none;color:var(--muted);font-size:18px;cursor:pointer;width:32px;height:32px;border-radius:6px}
 .x:hover{color:var(--laser);background:var(--laserSoft)}
@@ -175,7 +179,7 @@ header p{margin:0;color:var(--muted);font-size:13px}
       <label class="chk"><input type="checkbox" id="rot" checked> Girar piezas</label>
     </div>
     <div class="stats" id="stats"></div>
-    <div class="hand" id="hand"><span id="handTxt">Arrastrá una pieza para moverla (en el celular, mantenela apretada). Tocala y apretá Girar 90° para rotarla.</span><button class="btn" id="rotBtn" type="button" disabled>↻ Girar 90°</button><button class="btn" id="reflow" type="button" hidden>Volver al acomodo automático</button></div>
+    <div class="hand" id="hand"><span id="handTxt">Arrastrá una pieza para moverla (en el celular, mantenela apretada). Tocá una o varias y apretá Girar 90°.</span><button class="btn" id="rotBtn" type="button" disabled>↻ Girar 90°</button><button class="btn" id="selClear" type="button" hidden>Quitar selección</button><button class="btn" id="reflow" type="button" hidden>Volver al acomodo automático</button></div>
     <div class="warnbox" id="warn" hidden></div>
     <div class="stage" id="stage"><svg id="svg" role="img" aria-label="Nesting de la placa"></svg><div class="empty" id="empty" hidden></div></div>
   </section>
@@ -765,7 +769,7 @@ const Engine = (() => {
           ops.push({ op: 'text', x: rx, y, s: `${i + 1}.  Plegar a ${fmt(b.angle)}° hacia ${b.down ? 'abajo' : 'arriba'}, ${where} (largo ${fmt(b.len)} mm)`, size: 8.5 }); y += 13;
         });
         y += 4;
-        ops.push({ op: 'text', x: rx, y, s: 'Los plegados del DXF se toman a 90° hacia arriba. Confirmar ángulo y sentido con el plano.', size: 7.5, color: COLORS.muted });
+        ops.push({ op: 'text', x: rx, y, s: 'Los plegados del DXF van a 90° hacia arriba salvo que se editen en la página. Confirmar con el plano.', size: 7.5, color: COLORS.muted });
       } else ops.push({ op: 'text', x: rx, y, s: 'Sin plegados: va plana.', size: 9, color: COLORS.muted });
       legend(ops, M, PH - M);
       pages.push({ w: PW, h: PH, ops });
@@ -910,9 +914,34 @@ const Engine = (() => {
     part.geo.push({ t: 'L', layer: 'PLEGADO', kind: 'bend', x1: L[0], y1: L[1], x2: L[2], y2: L[3], angle, down: !!down, edge, dist, added: true });
     refreshBends(part);
   }
+  // todos los plegados rectos de la pieza (los del DXF y los agregados), con borde y distancia
+  function bendList(part) {
+    return part.geo.filter(o => o.kind === 'bend' && o.t === 'L').map(o => {
+      const h = Math.abs(o.y1 - o.y2) < 0.01, v = Math.abs(o.x1 - o.x2) < 0.01;
+      let edge = o.edge, dist = o.dist;
+      if (!edge && h) { edge = o.y1 <= part.h / 2 ? 'inferior' : 'superior'; dist = edge === 'inferior' ? o.y1 : part.h - o.y1; }
+      if (!edge && v) { edge = o.x1 <= part.w / 2 ? 'izquierdo' : 'derecho'; dist = edge === 'izquierdo' ? o.x1 : part.w - o.x1; }
+      return { o, axis: h ? 'h' : v ? 'v' : 'd', edge: edge || null, dist: dist, angle: o.angle || 90, down: o.down !== undefined ? !!o.down : /DOWN|ABAJO/i.test(o.layer || ''), fromDxf: !o.added };
+    });
+  }
+  function editBend(part, idx, ch) {
+    const b = bendList(part)[idx]; if (!b) return;
+    const o = b.o;
+    if (ch.angle !== undefined) o.angle = ch.angle;
+    if (ch.down !== undefined) o.down = !!ch.down;
+    if ((ch.edge !== undefined || ch.dist !== undefined) && b.axis !== 'd') {
+      const edge = ch.edge || b.edge, dist = ch.dist !== undefined ? ch.dist : b.dist;
+      const hEdge = edge === 'inferior' || edge === 'superior';
+      if (hEdge !== (b.axis === 'h')) throw new Error(b.axis === 'h' ? 'Este plegado es horizontal: se mide desde el borde inferior o superior.' : 'Este plegado es vertical: se mide desde el borde izquierdo o derecho.');
+      const pos = edge === 'inferior' ? dist : edge === 'superior' ? part.h - dist : edge === 'izquierdo' ? dist : part.w - dist;
+      if (b.axis === 'h') { o.y1 = o.y2 = pos; } else { o.x1 = o.x2 = pos; }
+      o.edge = edge; o.dist = dist;
+    }
+    refreshBends(part);
+  }
   function removeBend(part, idx) {
-    const added = part.geo.filter(o => o.added);
-    part.geo = part.geo.filter(o => o !== added[idx]);
+    const b = bendList(part)[idx]; if (!b) return;
+    part.geo = part.geo.filter(o => o !== b.o);
     refreshBends(part);
   }
   function refreshBends(part) {
@@ -941,7 +970,7 @@ const Engine = (() => {
     return { id, file: label, name: label, label, qty, material, thickness, client: null, custom: true, geo, w, h, area: w * h, bends: 0, bendLines: [] };
   }
 
-  return { addBend, removeBend, parseMat, foldModel, makeRect, toZip, parseDXF, parseName, makePart, nest, sheetGeometry, toDXF, buildDocument, toPDF, pageToSVG, bbox };
+  return { bendList, editBend, addBend, removeBend, parseMat, foldModel, makeRect, toZip, parseDXF, parseName, makePart, nest, sheetGeometry, toDXF, buildDocument, toPDF, pageToSVG, bbox };
 })();
 
 
@@ -964,7 +993,7 @@ const matKey = (m, t) => `${m}|${t}`;
 const numT = t => String(+(+t).toFixed(2)).replace('.', ',');
 
 let parts = [], nextId = 1, result = null, pages = [], isSample = true, chosenMat = null;
-let manual = false, pins = {}, pref = {}, sel = null;  // acomodo a mano; sel: pieza elegida
+let manual = false, pins = {}, pref = {}, sel = new Set();  // acomodo a mano; sel: piezas elegidas
 
 function addFile(name, text) {
   try { parts.push(Engine.makePart(name, text, nextId++)); }
@@ -1009,14 +1038,14 @@ function renderFiles() {
   $('nfiles').textContent = parts.length ? `${parts.length}` : '';
   $('sampleNote').hidden = !isSample || !parts.length;
   $('files').innerHTML = parts.length ? parts.map(p => {
-    const on = included(p);
+    const on = included(p), bl = Engine.bendList(p);
     const tags = [p.material ? `<span class="tag">${esc(p.material)} ${p.thickness ? numT(p.thickness) + ' mm' : ''}</span>` : `<span class="tag warn">sin material</span>`,
       p.bends ? `<span class="tag">${p.bends} plegado${p.bends > 1 ? 's' : ''}</span>` : '', p.custom ? '<span class="tag">a medida</span>' : ''].join('');
     return `<li class="${on ? '' : 'off'}" data-id="${p.id}">
       <div class="nm" title="${esc(p.file)}">${esc(p.label)}</div>
       <div class="qty"><input type="number" min="0" value="${p.qty}" aria-label="Cantidad de ${esc(p.label)}"><button class="x" aria-label="Quitar ${esc(p.label)}">✕</button></div>
       <div class="meta">${num(p.w)} x ${num(p.h)} mm ${tags}${on ? '' : '<br>Otro material o espesor: no entra en este nesting'}</div>
-      <details class="bend"${openBend === p.id ? ' open' : ''}><summary>+ Agregar plegado</summary>
+      <details class="bend"${openBend === p.id ? ' open' : ''}><summary>${bl.length ? `Plegados (${bl.length}): editar o agregar` : '+ Agregar plegado'}</summary>
         <form data-id="${p.id}">
           <label>Medido desde<select name="edge"><option value="inferior">Borde inferior</option><option value="superior">Borde superior</option><option value="izquierdo">Borde izquierdo</option><option value="derecho">Borde derecho</option></select></label>
           <label>Distancia (mm)<input name="dist" type="number" min="0.1" step="0.1" required inputmode="decimal"></label>
@@ -1024,7 +1053,11 @@ function renderFiles() {
           <label>Sentido<select name="dir"><option value="0">Hacia arriba</option><option value="1">Hacia abajo</option></select></label>
           <button class="btn" type="submit">Agregar plegado</button>
         </form>
-        ${p.geo.some(o => o.added) ? `<ul class="bl">${p.geo.filter(o => o.added).map((o, i) => `<li>${num(o.dist)} mm del borde ${o.edge} · ${num(o.angle)}° ${o.down ? 'abajo' : 'arriba'}<button class="x" type="button" data-bend="${i}" aria-label="Quitar plegado">✕</button></li>`).join('')}</ul>` : ''}
+        ${bl.length ? `<ul class="bl">${bl.map((b, i) => `<li data-b="${i}"><span class="bn">${i + 1}</span>
+          ${b.axis === 'd' ? '<span class="st">diagonal</span>' : `<input class="bd" type="number" min="0.1" step="0.1" value="${+b.dist.toFixed(2)}" aria-label="Distancia del plegado ${i + 1}"><select class="be" aria-label="Borde del plegado ${i + 1}">${(b.axis === 'h' ? ['inferior', 'superior'] : ['izquierdo', 'derecho']).map(e => `<option value="${e}"${e === b.edge ? ' selected' : ''}>del borde ${e}</option>`).join('')}</select>`}
+          <input class="ba" type="number" min="1" max="180" step="1" value="${+b.angle.toFixed(1)}" aria-label="Ángulo del plegado ${i + 1}">°
+          <select class="bs" aria-label="Sentido del plegado ${i + 1}"><option value="0"${b.down ? '' : ' selected'}>arriba</option><option value="1"${b.down ? ' selected' : ''}>abajo</option></select>
+          <button class="x" type="button" data-bend="${i}" aria-label="Quitar plegado ${i + 1}">✕</button></li>`).join('')}</ul>` : ''}
       </details></li>`;
   }).join('') : '<li style="border:0;color:var(--muted)">Todavía no hay archivos.</li>';
 }
@@ -1034,6 +1067,22 @@ $('files').addEventListener('input', e => {
   p.qty = Math.max(0, parseInt(e.target.value, 10) || 0); run(false);
 });
 let openBend = null;
+$('files').addEventListener('change', e => {
+  const li = e.target.closest('.bl li[data-b]'); if (!li) return;
+  const p = parts.find(p => p.id == e.target.closest('li[data-id]').dataset.id), i = +li.dataset.b;
+  const b = Engine.bendList(p)[i]; if (!b) return;
+  try {
+    if (e.target.classList.contains('ba')) { const a = parseFloat(e.target.value); if (!(a > 0 && a <= 180)) throw new Error('El ángulo va de 1 a 180°.'); Engine.editBend(p, i, { angle: a }); }
+    else if (e.target.classList.contains('bs')) Engine.editBend(p, i, { down: e.target.value === '1' });
+    else if (e.target.classList.contains('bd') || e.target.classList.contains('be')) {
+      const d = parseFloat(li.querySelector('.bd').value), edge = li.querySelector('.be').value;
+      const lim = b.axis === 'h' ? p.h : p.w;
+      if (!(d > 0 && d < lim)) throw new Error(`La distancia tiene que estar entre 0 y ${num(lim)} mm.`);
+      Engine.editBend(p, i, { edge, dist: edge !== b.edge && e.target.classList.contains('be') ? lim - d : d });
+    }
+    openBend = p.id; flash(`Plegado ${i + 1} de ${p.label} actualizado.`); run(false);
+  } catch (err) { flash(err.message); renderFiles(); }
+});
 $('files').addEventListener('submit', e => {
   e.preventDefault();
   const f = e.target, p = parts.find(p => p.id == f.dataset.id); if (!p) return;
@@ -1303,15 +1352,15 @@ function drawSheet() {
   svg.setAttribute('viewBox', `0 0 ${Wp} ${total}`);
   svg.setAttribute('height', total);
   svg.innerHTML = h;
-  if (sel && !findPl(sel)[1]) sel = null;
-  $('rotBtn').disabled = !sel;
+  for (const k of [...sel]) if (!findPl(k)[1]) sel.delete(k);
+  selUI();
 }
 function drawOne(s, i, ox, oy, k, multi) {
   const X = x => (ox + x * k).toFixed(1), Y = y => (oy + (result.H - y) * k).toFixed(1);
   let h = `<rect x="${X(0)}" y="${Y(result.H)}" width="${(result.W * k).toFixed(1)}" height="${(result.H * k).toFixed(1)}" fill="var(--steel2)" stroke="var(--steel)" stroke-width="1.5" rx="2"/>`;
   if (multi) h += `<text x="${X(0)}" y="${(+Y(result.H) - 6).toFixed(1)}" font-size="13" font-weight="600" fill="var(--ink)">Placa ${i + 1} de ${result.sheets.length} · ${result.H} x ${result.W} mm · ${s.placed.length} piezas · ${num(s.util * 100)} %</text>`;
   for (const pl of s.placed) {
-    h += `<g class="pc${pl.key === sel ? ' sel' : ''}" data-key="${esc(pl.key)}" data-s="${i}"><rect class="bx" x="${X(pl.x)}" y="${Y(pl.y + pl.h)}" width="${(pl.w * k).toFixed(1)}" height="${(pl.h * k).toFixed(1)}" fill="var(--panel)" fill-opacity=".85" stroke="none"/>`;
+    h += `<g class="pc${sel.has(pl.key) ? ' sel' : ''}" data-key="${esc(pl.key)}" data-s="${i}"><rect class="bx" x="${X(pl.x)}" y="${Y(pl.y + pl.h)}" width="${(pl.w * k).toFixed(1)}" height="${(pl.h * k).toFixed(1)}" fill="var(--panel)" fill-opacity=".85" stroke="none"/>`;
     for (const o of Engine.sheetGeometry({ placed: [pl] })) {
       const stroke = o.kind === 'bend' ? 'var(--laser)' : 'var(--ink)', dash = o.kind === 'bend' ? ' stroke-dasharray="6 4"' : '';
       if (o.t === 'L') h += `<line x1="${X(o.x1)}" y1="${Y(o.y1)}" x2="${X(o.x2)}" y2="${Y(o.y2)}" stroke="${stroke}" stroke-width="${o.kind === 'bend' ? 1.2 : 1.1}"${dash}/>`;
@@ -1418,9 +1467,9 @@ window.addEventListener('pointerup', endDrag);
 window.addEventListener('pointercancel', endDrag);
 $('svg').addEventListener('contextmenu', e => { if (e.target.closest('.pc')) e.preventDefault(); });
 function select(key) {
-  sel = sel === key ? null : key;
-  document.querySelectorAll('.pc').forEach(g => g.classList.toggle('sel', g.dataset.key === sel));
-  $('rotBtn').disabled = !sel;
+  if (sel.has(key)) sel.delete(key); else sel.add(key);
+  document.querySelectorAll('.pc').forEach(g => g.classList.toggle('sel', sel.has(g.dataset.key)));
+  selUI();
 }
 // girar 90° sobre su centro, sin salirse de la placa
 function rotatePiece(key) {
@@ -1431,10 +1480,23 @@ function rotatePiece(key) {
   const y = Math.max(m, Math.min(result.H - m - nh, pl.y + (pl.h - nh) / 2));
   moveTo(key, i, x, y, !pl.rot);
 }
-$('svg').addEventListener('click', e => { if (!e.target.closest('.pc') && sel) select(sel); });
-$('svg').addEventListener('dblclick', e => { const g = e.target.closest('.pc'); if (g) { sel = g.dataset.key; rotatePiece(sel); } });
-$('rotBtn').addEventListener('click', () => sel && rotatePiece(sel));
-document.addEventListener('keydown', e => { if (sel && (e.key === 'r' || e.key === 'R') && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) { e.preventDefault(); rotatePiece(sel); } });
+$('svg').addEventListener('click', e => { if (!e.target.closest('.pc') && sel.size) $('selClear').click(); });
+$('svg').addEventListener('dblclick', e => { const g = e.target.closest('.pc'); if (g) { sel.add(g.dataset.key); rotatePiece(g.dataset.key); } });
+function selUI() {
+  $('rotBtn').disabled = !sel.size;
+  $('rotBtn').textContent = sel.size > 1 ? `↻ Girar 90° (${sel.size})` : '↻ Girar 90°';
+  $('selClear').hidden = !sel.size;
+}
+// girar todas las elegidas, una por una sobre su centro
+function rotateSel() {
+  const keys = [...sel]; if (!keys.length) return;
+  const before = result.sheets.length;
+  for (const k of keys) rotatePiece(k);
+  if (keys.length > 1) { const add = result.sheets.length - before; flash(`Giradas ${keys.length} piezas${add > 0 ? ` y se agregó ${add === 1 ? 'una placa' : add + ' placas'}` : ''}.`); }
+}
+$('rotBtn').addEventListener('click', rotateSel);
+$('selClear').addEventListener('click', () => { sel.clear(); document.querySelectorAll('.pc.sel').forEach(g => g.classList.remove('sel')); selUI(); });
+document.addEventListener('keydown', e => { if (sel.size && (e.key === 'r' || e.key === 'R') && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) { e.preventDefault(); rotateSel(); } });
 const ro = new ResizeObserver(() => result && drawSheet()); ro.observe($('stage'));
 
 function renderUsage(m, t) {
