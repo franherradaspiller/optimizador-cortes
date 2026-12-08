@@ -58,24 +58,6 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .tag{display:inline-block;font-size:12px;padding:0 6px;border-radius:4px;background:var(--steel2);color:var(--ink);margin-right:4px}
 .tag.warn{background:var(--laserSoft);color:var(--laser)}
 .note{font-size:13px;color:var(--muted);padding:0 14px 12px}
-.orders .ordbody{padding:0 12px 12px;display:flex;flex-direction:column;gap:8px}
-.orders .hint{margin:0;font-size:12px;color:var(--muted);line-height:1.4}
-.orders form.ordsearch{display:flex;gap:6px;padding:0;grid-template-columns:none}
-.ordsearch input{flex:1;min-width:0}
-.ordsearch .btn{min-height:38px;padding:0 12px;font-size:13px}
-.sheetbox{border:1px solid var(--line);border-radius:6px;padding:8px;font-size:12.5px;line-height:1.35}
-.sheetbox b{display:block;font-size:13px;margin-bottom:4px}
-.sheetbox ul{margin:0;padding-left:16px}
-.sheetbox li{margin:2px 0}
-.sheetbox .st{color:var(--muted)}
-.sheetbox .no{color:var(--laser)}
-.orders input[type=search]{font:inherit;font-size:15px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
-.ordlist{list-style:none;margin:0;padding:0;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:6px}
-.ordlist li{display:flex;gap:8px;align-items:flex-start;padding:7px 8px;border-bottom:1px solid var(--line);font-size:13px;line-height:1.3}
-.ordlist li:last-child{border-bottom:0}
-.ordlist label{display:flex;gap:8px;align-items:flex-start;cursor:pointer;flex:1}
-.ordlist input{margin-top:2px;width:18px;height:18px;flex:none;accent-color:var(--laser)}
-.ordlist small{display:block;color:var(--muted);font-size:11.5px}
 .custom{margin:0 12px 12px;border:1px solid var(--line);border-radius:8px}
 .custom summary{cursor:pointer;padding:10px 12px;font-weight:600;font-size:14px;min-height:44px;display:flex;align-items:center}
 .custom summary:focus-visible{outline:2px solid var(--laser);outline-offset:2px}
@@ -135,19 +117,6 @@ header p{margin:0;color:var(--muted);font-size:13px}
   <section class="col" aria-label="Archivos">
     <h2>Piezas <span id="nfiles"></span></h2>
     <div class="usage" id="usage" aria-live="polite"></div>
-    <details class="custom orders" id="ordersBox" open>
-      <summary>Pedidos de 01_CORTES DEL DIA</summary>
-      <div class="ordbody">
-        <form class="ordsearch" id="ordSearch"><input type="search" id="ordQ" list="ordDl" placeholder="N° o nombre de pedido (ej. 928)" aria-label="Número o nombre de pedido" autocomplete="off"><datalist id="ordDl"></datalist><button class="btn main" type="submit">Traer DXF</button></form>
-        <div class="sheetbox" id="sheetBox" hidden></div>
-        <p class="hint" id="ordHint">Escribí el pedido y trae todos sus DXF de 01_CORTES DEL DIA (OneDrive de Prymax). La primera vez te pide elegir esa carpeta.</p>
-        <button class="btn" id="ordPick" type="button">Elegir carpeta</button>
-        <input type="file" id="ordInput" webkitdirectory directory multiple hidden>
-        <input type="search" id="ordFilter" placeholder="Buscar pedido o cliente" hidden aria-label="Buscar pedido o cliente">
-        <ul class="ordlist" id="ordList" hidden></ul>
-        <button class="btn main" id="ordLoad" type="button" hidden disabled>Cargar pedidos marcados</button>
-      </div>
-    </details>
     <div class="drop" id="drop" tabindex="0" role="button" aria-label="Elegir archivos DXF">
       <strong>Arrastra tus DXF aquí</strong>
       <small>o haz clic para elegirlos, o pégalos con Ctrl+V</small>
@@ -1037,7 +1006,6 @@ const included = p => {
 
 // ---- archivos ----
 function renderFiles() {
-  if (orders.length) setTimeout(renderOrders, 0);
   $('nfiles').textContent = parts.length ? `${parts.length}` : '';
   $('sampleNote').hidden = !isSample || !parts.length;
   $('files').innerHTML = parts.length ? parts.map(p => {
@@ -1138,169 +1106,6 @@ document.addEventListener('paste', e => {
     addFile(`pegado ${nextId}.dxf`, t); run();
   }
 });
-
-// ---- pedidos desde la carpeta 01_CORTES DEL DIA ----
-let orders = [];  // { name, files: [{ name, sub, get: () => Promise<File> }] }
-const isDxf = n => /\.dxf$/i.test(n);
-const skipDir = n => /^00_|^\./.test(n);
-function setOrders(list, root) {
-  orders = list.filter(o => o.files.length).sort((a, b) => {
-    const sa = /^S\d/i.test(a.name), sb = /^S\d/i.test(b.name);
-    return sa !== sb ? (sa ? -1 : 1) : a.name.localeCompare(b.name, 'es', { numeric: true });
-  });
-  $('ordHint').textContent = orders.length ? `${root || 'Carpeta'}: ${orders.length} pedidos con DXF (sin los archivados).` : 'No encontré carpetas de pedidos con DXF. ¿Es 01_CORTES DEL DIA?';
-  $('ordPick').textContent = 'Elegir otra carpeta';
-  $('ordFilter').hidden = $('ordList').hidden = $('ordLoad').hidden = !orders.length;
-  renderOrders();
-  if (pendingQ && orders.length) { const q = pendingQ; pendingQ = ''; findAndLoad(q); }
-}
-function renderOrders() {
-  const f = $('ordFilter').value.trim().toLowerCase();
-  const loaded = new Set(parts.map(p => p.src).filter(Boolean));
-  $('ordList').innerHTML = orders.map((o, i) => {
-    if (f && !o.name.toLowerCase().includes(f) && !ordMatch(o.name, f)) return '';
-    const done = o.files.every(x => loaded.has(o.name + '/' + x.sub + x.name));
-    return `<li><label><input type="checkbox" data-i="${i}"${done ? ' disabled checked' : ''}><span>${esc(o.name)}<small>${o.files.length} DXF${done ? ' · ya cargado' : ''}</small></span></label></li>`;
-  }).join('') || '<li>No hay pedidos con ese nombre.</li>';
-  updOrdBtn();
-}
-const updOrdBtn = () => { $('ordLoad').disabled = !$('ordList').querySelector('input:checked:not(:disabled)'); };
-$('ordList').addEventListener('change', updOrdBtn);
-$('ordFilter').addEventListener('input', renderOrders);
-async function scanHandle(h) {
-  const list = [];
-  for await (const [name, e] of h.entries()) {
-    if (e.kind !== 'directory' || skipDir(name)) continue;
-    const o = { name, files: [] };
-    const walk = async (d, sub, depth) => {
-      for await (const [n, x] of d.entries()) {
-        if (x.kind === 'file' && isDxf(n)) o.files.push({ name: n, sub, get: () => x.getFile() });
-        else if (x.kind === 'directory' && depth < 3 && !skipDir(n)) await walk(x, sub + n + '/', depth + 1);
-      }
-    };
-    await walk(e, '', 0);
-    list.push(o);
-  }
-  setOrders(list, h.name);
-}
-// recordar la carpeta (Chrome/Edge) para la próxima vez
-const idb = () => new Promise((ok, ko) => { const r = indexedDB.open('optimizador', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
-async function kv(key, val) {
-  try {
-    const db = await idb();
-    return await new Promise(ok => { const tx = db.transaction('kv', val === undefined ? 'readonly' : 'readwrite'); const st = tx.objectStore('kv'); const r = val === undefined ? st.get(key) : st.put(val, key); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null); });
-  } catch (e) { return null; }
-}
-let savedDir = null;
-(async () => { savedDir = await kv('cortesDir'); if (savedDir) { $('ordPick').textContent = `Abrir ${savedDir.name}`; $('ordHint').textContent = 'Última carpeta usada: ' + savedDir.name + '. Tocá para volver a leerla.'; } })();
-$('ordPick').addEventListener('click', async () => {
-  if (savedDir && !orders.length) {
-    try { if ((await savedDir.requestPermission({ mode: 'read' })) === 'granted') { await scanHandle(savedDir); return; } } catch (e) {}
-  }
-  if (window.showDirectoryPicker) {
-    try { const h = await window.showDirectoryPicker({ id: 'cortes', mode: 'read' }); savedDir = h; kv('cortesDir', h); await scanHandle(h); return; }
-    catch (e) { if (e.name === 'AbortError') return; }
-  }
-  $('ordInput').click();
-});
-$('ordInput').addEventListener('change', e => {
-  const map = new Map(); let root = '';
-  for (const f of e.target.files) {
-    const seg = (f.webkitRelativePath || f.name).split('/'); root = seg[0];
-    if (seg.length < 3 || !isDxf(f.name) || seg.slice(1, -1).some(skipDir)) continue;
-    const name = seg[1];
-    if (!map.has(name)) map.set(name, { name, files: [] });
-    map.get(name).files.push({ name: f.name, sub: seg.slice(2, -1).map(x => x + '/').join(''), get: async () => f });
-  }
-  setOrders([...map.values()], root);
-  e.target.value = '';
-});
-$('ordLoad').addEventListener('click', () => loadOrders([...$('ordList').querySelectorAll('input:checked:not(:disabled)')].map(x => orders[+x.dataset.i])));
-async function loadOrders(pick) {
-  if (!pick.length) return;
-  if (isSample) { parts = []; isSample = false; chosenMat = null; }
-  const loaded = new Set(parts.map(p => p.src).filter(Boolean));
-  let n = 0, bad = 0; const before = parts.length;
-  $('ordLoad').disabled = true; flash('Leyendo DXF…');
-  for (const o of pick) for (const x of o.files) {
-    const src = o.name + '/' + x.sub + x.name; if (loaded.has(src)) continue;
-    try { const f = await x.get(); const p = Engine.makePart(x.name, await f.text(), nextId++, o.name + '/' + x.sub); p.src = src; parts.push(p); n++; }
-    catch (err) { bad++; }
-  }
-  // si lo nuevo no es del material que se está viendo, mostrar el material con más piezas nuevas
-  const fresh = parts.slice(before);
-  if (fresh.length && chosenMat && chosenMat !== 'all' && !fresh.some(included)) chosenMat = null;
-  flash(`Cargados ${n} DXF de ${pick.length} pedido${pick.length > 1 ? 's' : ''}${bad ? ` (${bad} no se pudieron leer)` : ''}.`);
-  run(); renderOrders();
-}
-// buscar por número o nombre: "928", "S00928", "tordi"
-const ordMatch = (name, q) => {
-  q = q.trim().toLowerCase(); if (!q) return false;
-  const n = name.toLowerCase();
-  if (/^s?0*\d+$/.test(q)) { const d = q.replace(/^s?0*/, ''); return new RegExp('\\bs0*' + d + '\\b').test(n); }
-  return q.split(/\s+/).every(w => n.includes(w));
-};
-async function ensureOrders() {
-  if (orders.length) return true;
-  if (savedDir) { try { if ((await savedDir.requestPermission({ mode: 'read' })) === 'granted') { await scanHandle(savedDir); return orders.length > 0; } } catch (e) {} }
-  return false;
-}
-let pendingQ = '';
-// ---- lectura del Sheet de pedidos (Apps Script con clave; la dirección y la clave no están en el código) ----
-(() => {
-  const h = new URLSearchParams(location.hash.slice(1));
-  if (h.get('hoja') && h.get('k')) {
-    try { localStorage.setItem('hojaPedidos', JSON.stringify({ url: h.get('hoja'), k: h.get('k') })); } catch (e) {}
-    history.replaceState(null, '', location.pathname + location.search);
-  }
-})();
-const sheetCfg = () => { try { return JSON.parse(localStorage.getItem('hojaPedidos') || 'null'); } catch (e) { return null; } };
-let sheetRows = null;
-async function loadSheet() {
-  const c = sheetCfg(); if (!c) return null;
-  if (sheetRows) return sheetRows;
-  try {
-    const r = await fetch(`${c.url}?k=${encodeURIComponent(c.k)}`); const j = await r.json();
-    if (j.error) { flash('El Sheet de pedidos rechazó la clave.'); return null; }
-    sheetRows = j.filas || [];
-    const seen = new Set();
-    $('ordDl').innerHTML = sheetRows.filter(f => { const id = f.pedido + '|' + f.cliente; if (seen.has(id)) return false; seen.add(id); return true; })
-      .map(f => `<option value="${esc(f.pedido && !/X+$/i.test(f.pedido) ? f.pedido : f.cliente)}">${esc(f.pedido + ' · ' + f.cliente)}</option>`).join('');
-    return sheetRows;
-  } catch (e) { flash('No pude leer el Sheet de pedidos (¿sin conexión?).'); return null; }
-}
-if (sheetCfg()) { loadSheet(); $('ordQ').placeholder = 'Pedido del Sheet (ej. 928 o Tordi)'; }
-function showSheet(q) {
-  if (!sheetRows) { $('sheetBox').hidden = true; return null; }
-  const hits = sheetRows.filter(f => ordMatch(f.pedido + ' - ' + f.cliente, q));
-  if (!hits.length) { $('sheetBox').hidden = false; $('sheetBox').innerHTML = `<b>Sheet de pedidos</b><span class="st">No hay piezas de "${esc(q.trim())}" en Dibujos y DXF.</span>`; return null; }
-  const head = [...new Set(hits.map(f => `${f.pedido} · ${f.cliente}${f.entrega ? ' · entrega ' + f.entrega : ''}`))].join(' / ');
-  $('sheetBox').hidden = false;
-  $('sheetBox').innerHTML = `<b>${esc(head)}</b><ul>${hits.map(f => {
-    const sierra = /no lleva/i.test(f.dxf), falta = /pend|falta/i.test(f.dxf + ' ' + f.estado);
-    return `<li>${esc(f.pieza)} · ${esc(f.material || '—')} · x${esc(f.cantidad || '?')} <span class="${falta ? 'no' : 'st'}">· ${esc(sierra ? 'sin DXF (sierra)' : f.estado || f.dxf)}</span>${f.falta ? `<br><span class="st">${esc(f.falta)}</span>` : ''}</li>`;
-  }).join('')}</ul>`;
-  return hits;
-}
-$('ordSearch').addEventListener('submit', async e => {
-  e.preventDefault();
-  let q = $('ordQ').value; if (!q.trim()) return;
-  if (sheetCfg()) {
-    await loadSheet();
-    const hits = showSheet(q);
-    // con el pedido del Sheet se busca la carpeta: por número, o por cliente si el número es S00XXX
-    if (hits) { const p = hits[0].pedido; q = /^S\d{5}$/i.test(p) ? p : hits[0].cliente; }
-  }
-  if (!(await ensureOrders())) { pendingQ = q; flash('Elegí una vez la carpeta 01_CORTES DEL DIA y busco el pedido.'); $('ordPick').click(); return; }
-  findAndLoad(q);
-});
-function findAndLoad(q) {
-  const hits = orders.filter(o => ordMatch(o.name, q));
-  if (!hits.length) { flash(`No encontré un pedido con "${q.trim()}" en ${savedDir ? savedDir.name : 'la carpeta'}.`); return; }
-  if (hits.length === 1) { loadOrders(hits); $('ordQ').value = ''; return; }
-  $('ordFilter').value = q.trim(); renderOrders();
-  flash(`Hay ${hits.length} pedidos con "${q.trim()}". Marcá cuáles y apretá Cargar.`);
-}
 
 // ---- nesting ----
 ['sheet', 'sheetW', 'sheetH', 'gap', 'margin', 'rot'].forEach(id => $(id).addEventListener('change', () => { resetManual(); run(false); }));
