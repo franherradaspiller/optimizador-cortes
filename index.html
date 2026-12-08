@@ -40,12 +40,29 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .files .nm{font-weight:600;font-size:13px;overflow-wrap:anywhere}
 .files .meta{grid-column:1;color:var(--muted);font-size:13px}
 .files .qty{grid-row:1/3;grid-column:2;display:flex;align-items:center;gap:4px}
+.files .bend{grid-column:1/-1;margin-top:4px}
+.files .bend summary{cursor:pointer;font-size:12.5px;color:var(--laser);font-weight:600;min-height:30px;display:flex;align-items:center}
+.files .bend form{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px}
+.files .bend label{display:flex;flex-direction:column;font-size:11.5px;color:var(--muted);gap:2px}
+.files .bend select,.files .bend input{width:100%;font:inherit;font-size:15px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);text-align:left}
+.files .bend button[type=submit]{grid-column:1/-1;min-height:36px;font-size:13px}
+.files .bl{list-style:none;margin:4px 0 0;padding:0;font-size:12px;color:var(--ink)}
+.files .bl li{border:0;padding:2px 0;margin:0;display:flex;justify-content:space-between;align-items:center}
 .files input{width:54px;font:inherit;font-size:16px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);text-align:right}
 .x{border:0;background:none;color:var(--muted);font-size:18px;cursor:pointer;width:32px;height:32px;border-radius:6px}
 .x:hover{color:var(--laser);background:var(--laserSoft)}
 .tag{display:inline-block;font-size:12px;padding:0 6px;border-radius:4px;background:var(--steel2);color:var(--ink);margin-right:4px}
 .tag.warn{background:var(--laserSoft);color:var(--laser)}
 .note{font-size:13px;color:var(--muted);padding:0 14px 12px}
+.orders .ordbody{padding:0 12px 12px;display:flex;flex-direction:column;gap:8px}
+.orders .hint{margin:0;font-size:12px;color:var(--muted);line-height:1.4}
+.orders input[type=search]{font:inherit;font-size:15px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+.ordlist{list-style:none;margin:0;padding:0;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:6px}
+.ordlist li{display:flex;gap:8px;align-items:flex-start;padding:7px 8px;border-bottom:1px solid var(--line);font-size:13px;line-height:1.3}
+.ordlist li:last-child{border-bottom:0}
+.ordlist label{display:flex;gap:8px;align-items:flex-start;cursor:pointer;flex:1}
+.ordlist input{margin-top:2px;width:18px;height:18px;flex:none;accent-color:var(--laser)}
+.ordlist small{display:block;color:var(--muted);font-size:11.5px}
 .custom{margin:0 12px 12px;border:1px solid var(--line);border-radius:8px}
 .custom summary{cursor:pointer;padding:10px 12px;font-weight:600;font-size:14px;min-height:44px;display:flex;align-items:center}
 .custom summary:focus-visible{outline:2px solid var(--laser);outline-offset:2px}
@@ -103,6 +120,17 @@ header p{margin:0;color:var(--muted);font-size:13px}
   <section class="col" aria-label="Archivos">
     <h2>Piezas <span id="nfiles"></span></h2>
     <div class="usage" id="usage" aria-live="polite"></div>
+    <details class="custom orders" id="ordersBox" open>
+      <summary>Pedidos de 01_CORTES DEL DIA</summary>
+      <div class="ordbody">
+        <p class="hint" id="ordHint">Elegí la carpeta 01_CORTES DEL DIA (OneDrive de Prymax) y marcá los pedidos: sus DXF se suman al nesting.</p>
+        <button class="btn" id="ordPick" type="button">Elegir carpeta</button>
+        <input type="file" id="ordInput" webkitdirectory directory multiple hidden>
+        <input type="search" id="ordFilter" placeholder="Buscar pedido o cliente" hidden aria-label="Buscar pedido o cliente">
+        <ul class="ordlist" id="ordList" hidden></ul>
+        <button class="btn main" id="ordLoad" type="button" hidden disabled>Cargar pedidos marcados</button>
+      </div>
+    </details>
     <div class="drop" id="drop" tabindex="0" role="button" aria-label="Elegir archivos DXF">
       <strong>Arrastra tus DXF aquí</strong>
       <small>o haz clic para elegirlos, o pégalos con Ctrl+V</small>
@@ -253,7 +281,7 @@ const Engine = (() => {
   // Clasifica capas: corte / plegado / otra
   function layerKind(name) {
     const n = name.toUpperCase();
-    if (/BEND|PLEG|DOBL|FOLD/.test(n)) return 'bend';
+    if (/BEND|PLEG|DOBL|FOLD|GRAB/.test(n)) return 'bend';  // en Prymax los plegados van en la capa GRABADO
     if (/GRAB|MARK|ETCH|TEXT|COTA|DIM/.test(n)) return 'other';
     return 'cut';
   }
@@ -304,22 +332,45 @@ const Engine = (() => {
 
   // ---------- Datos del nombre de archivo ----------
   // "S00000 - Cliente - LAC 2 mm - estante corto ... - x6.dxf"
-  function parseName(fname) {
-    const base = fname.replace(/\.dxf$/i, '').replace(/^[0-9a-f]{8}-/i, '').replace(/_/g, ' ');
-    const info = { name: base, qty: 1, material: null, thickness: null, client: null };
-    const q = base.match(/(?:^|[\s-])x\s*(\d+)\s*$/i) || base.match(/(\d+)\s*(?:u|unid|pzas?|piezas?)\b/i);
-    if (q) info.qty = parseInt(q[1], 10);
-    const m = base.match(/\b(LAF|LAC|INOX(?:\s*30[46])?|GALV\w*|ALU\w*|SEMILLA(?:\s+DE\s+MEL[OÓ]N)?)\b/i);
+  // Nombres que se usan en 01_CORTES DEL DIA:
+  //  "S00928 - Cliente - LAC 2 mm - pieza - x2.dxf", "S00964_LAC 4,7 mm_pieza_x1.dxf", "Fondo 1500x820 e0,8 - cant 1.dxf"
+  // ctx: nombre de la carpeta del pedido, para completar material, espesor, cliente y pedido si el archivo no los trae
+  function parseMat(txt) {
+    const out = { material: null, thickness: null };
+    const m = txt.match(/\b(LAF|LAC|INOX(?:\s*30[46])?|GALV\w*|ALU\w*|SEMILLA(?:\s+DE\s+MEL[OÓ]N)?)\b/i);
     if (m) {
       const t = m[1].toUpperCase();
-      info.material = t.startsWith('INOX') ? 'Inox 304' : t.startsWith('SEMILLA') ? 'Semilla de melón' : t.startsWith('GALV') ? 'Galvanizado' : t.startsWith('ALU') ? 'Aluminio' : t;
+      out.material = t.startsWith('INOX') ? 'Inox 304' : t.startsWith('SEMILLA') ? 'Semilla de melón' : t.startsWith('GALV') ? 'Galvanizado' : t.startsWith('ALU') ? 'Aluminio' : t;
     }
-    const th = base.match(/(\d+(?:[.,\s]\d+)?)\s*mm\b/i);
-    if (th) info.thickness = parseFloat(th[1].replace(/[,\s]/, '.'));
-    const parts = base.split(/\s+-\s+/);
-    if (parts.length >= 3) { info.client = parts[0] + ' - ' + parts[1]; info.label = parts.slice(3, -1).join(' - ') || parts[2]; }
-    else info.label = base;
-    if (parts.length >= 4) info.label = parts.slice(3, parts.length - (q ? 1 : 0)).join(' - ');
+    const th = txt.match(/(\d+(?:[.,]\d+)?)\s*mm\b/i) || txt.match(/(?:^|[\s(])e\s?(\d+(?:[.,]\d+)?)\b/i);
+    if (th) out.thickness = parseFloat(th[1].replace(',', '.'));
+    return out;
+  }
+  function parseName(fname, ctx) {
+    const raw = fname.replace(/\.dxf$/i, '').replace(/^[0-9a-f]{8}-/i, '');
+    const info = { name: raw, qty: 1, material: null, thickness: null, client: null, order: null };
+    const q = raw.match(/(?:^|[\s_-])x\s*(\d+)\s*$/i) || raw.match(/\bcant\.?\s*(\d+)/i) || raw.match(/(\d+)\s*(?:u|unid|pzas?|piezas?)\b/i);
+    if (q) info.qty = parseInt(q[1], 10);
+    Object.assign(info, parseMat(raw.replace(/_/g, ' ')));
+    const ord = raw.match(/\bS\d{5}\b/i) || (ctx || '').match(/\bS\d{5}\b/i);
+    if (ord) info.order = ord[0].toUpperCase();
+    let segs = raw.split(/\s+[-–—]\s+/);
+    if (segs.length < 2 && raw.includes('_')) segs = raw.split('_').map(x => x.trim());
+    const isQty = x => /^(x\s*\d+|cant\.?\s*\d+)$/i.test(x.trim());
+    const isMat = x => /\bmm\b/i.test(x) && parseMat(x).material;
+    const isOrd = x => /^S\d{5}$/i.test(x.trim()) || /^S0+X+$/i.test(x.trim());
+    if (segs.length >= 4 && isMat(segs[2])) { info.client = isOrd(segs[0]) ? segs[1] : segs[0] + ' - ' + segs[1]; info.label = segs.slice(3).filter(x => !isQty(x)).join(' - '); }
+    else if (segs.length >= 3 && segs.some(isMat)) info.label = segs.filter(x => !isOrd(x) && !isMat(x) && !isQty(x)).join(' - ');
+    else if (segs.length >= 3) { info.client = segs[0] + ' - ' + segs[1]; info.label = segs.slice(2).filter(x => !isQty(x)).join(' - '); }
+    else info.label = segs.filter(x => !isQty(x)).join(' - ').replace(/\s+e\s?\d+(?:[.,]\d+)?\b/i, '').trim();
+    if (!info.label) info.label = raw;
+    if (ctx) {
+      const c = parseMat(ctx);
+      if (!info.material && c.material) info.material = c.material;
+      if (!info.thickness && c.thickness) info.thickness = c.thickness;
+      if (!info.client) { const cs = ctx.split('/')[0].split(/\s+[-–—]\s+/); if (cs.length >= 2) info.client = cs[1]; }
+    }
+    if (info.order && info.client && !info.client.includes(info.order)) info.client = info.order + ' - ' + info.client;
     return info;
   }
 
@@ -449,6 +500,138 @@ const Engine = (() => {
     }
   }
 
+
+  // ---------- Pieza plegada en 3D (supone plegados a 90°, hacia arriba salvo capa DOWN/ABAJO) ----------
+  function loopsOf(geo) {
+    const segs = [];
+    for (const o of geo) {
+      if (o.kind !== 'cut') continue;
+      if (o.t === 'L') segs.push([[o.x1, o.y1], [o.x2, o.y2]]);
+      else if (o.t === 'C') segs.push(arcPoints(o, 36));
+      else segs.push(arcPoints(o));
+    }
+    const tol = 0.05, eq = (a, b) => Math.abs(a[0] - b[0]) < tol && Math.abs(a[1] - b[1]) < tol;
+    const used = new Array(segs.length).fill(false), loops = [];
+    for (let i = 0; i < segs.length; i++) {
+      if (used[i]) continue; used[i] = true;
+      let pts = segs[i].slice();
+      for (let guard = 0; guard < segs.length && !eq(pts[0], pts[pts.length - 1]); guard++) {
+        const end = pts[pts.length - 1]; let found = false;
+        for (let j = 0; j < segs.length; j++) {
+          if (used[j]) continue;
+          const sg = segs[j];
+          if (eq(sg[0], end)) { pts = pts.concat(sg.slice(1)); used[j] = found = true; break; }
+          if (eq(sg[sg.length - 1], end)) { pts = pts.concat(sg.slice().reverse().slice(1)); used[j] = found = true; break; }
+        }
+        if (!found) break;
+      }
+      if (pts.length > 3 && eq(pts[0], pts[pts.length - 1])) loops.push(pts.slice(0, -1));
+    }
+    return loops;
+  }
+  const polyArea = P => { let a = 0; for (let i = 0; i < P.length; i++) { const p = P[i], q = P[(i + 1) % P.length]; a += p[0] * q[1] - q[0] * p[1]; } return a / 2; };
+  const polyCenter = P => {
+    const A = polyArea(P); let cx = 0, cy = 0;
+    if (Math.abs(A) < 1e-9) { for (const p of P) { cx += p[0]; cy += p[1]; } return [cx / P.length, cy / P.length]; }
+    for (let i = 0; i < P.length; i++) { const p = P[i], q = P[(i + 1) % P.length], f = p[0] * q[1] - q[0] * p[1]; cx += (p[0] + q[0]) * f; cy += (p[1] + q[1]) * f; }
+    return [cx / (6 * A), cy / (6 * A)];
+  };
+  const inPoly = (pt, P) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j]; if ((a[1] > pt[1]) !== (b[1] > pt[1]) && pt[0] < (b[0] - a[0]) * (pt[1] - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
+  function clipHalf(P, b, sgn) {
+    // deja la parte de P con sgn*lado(b) >= 0
+    const side = p => sgn * ((b.x2 - b.x1) * (p[1] - b.y1) - (b.y2 - b.y1) * (p[0] - b.x1));
+    const out = [];
+    for (let i = 0; i < P.length; i++) {
+      const p = P[i], q = P[(i + 1) % P.length], sp = side(p), sq = side(q);
+      if (sp >= 0) out.push(p);
+      if ((sp >= 0) !== (sq >= 0)) { const t = sp / (sp - sq); out.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]); }
+    }
+    return out;
+  }
+  const segHit = (p, q, b) => {
+    // parámetro t en p→q donde cruza el plegado b (o null)
+    const r = [q[0] - p[0], q[1] - p[1]], s = [b.x2 - b.x1, b.y2 - b.y1];
+    const den = r[0] * s[1] - r[1] * s[0]; if (Math.abs(den) < 1e-9) return null;
+    const w = [b.x1 - p[0], b.y1 - p[1]];
+    const t = (w[0] * s[1] - w[1] * s[0]) / den, u = (w[0] * r[1] - w[1] * r[0]) / den;
+    const L = Math.hypot(s[0], s[1]), ext = 2 / L;
+    return t > 1e-6 && t < 1 - 1e-6 && u > -ext && u < 1 + ext ? t : null;
+  };
+  function foldModel(part) {
+    const loops = loopsOf(part.geo);
+    let outer = loops.length ? loops.reduce((a, b) => Math.abs(polyArea(b)) > Math.abs(polyArea(a)) ? b : a) : [[0, 0], [part.w, 0], [part.w, part.h], [0, part.h]];
+    const holes = loops.filter(l => l !== outer);
+    const bends = part.geo.filter(o => o.kind === 'bend' && o.t === 'L').map(o => ({ x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, down: o.down !== undefined ? !!o.down : /DOWN|ABAJO/i.test(o.layer || ''), angle: o.angle || 90, edge: o.edge || null, dist: o.dist, len: Math.hypot(o.x2 - o.x1, o.y2 - o.y1) }));
+    let faces = [outer];
+    for (const b of bends) {
+      const mid = [(b.x1 + b.x2) / 2, (b.y1 + b.y2) / 2], next = [];
+      for (const f of faces) {
+        if (!inPoly(mid, f)) { next.push(f); continue; }
+        for (const sg of [1, -1]) { const g = clipHalf(f, b, sg); if (g.length > 2 && Math.abs(polyArea(g)) > 1e-3) next.push(g); }
+      }
+      faces = next;
+    }
+    const base = faces.reduce((a, b) => Math.abs(polyArea(b)) > Math.abs(polyArea(a)) ? b : a);
+    const bp = inPoly(polyCenter(base), base) ? polyCenter(base) : base[0].map((v, i) => (v + polyCenter(base)[i]) / 2);
+    const chainTo = pt => bends.map(b => ({ b, t: segHit(bp, pt, b) })).filter(h => h.t !== null).sort((a, c) => c.t - a.t);
+    const xf = (chain, p) => {
+      let v = [p[0], p[1], 0];
+      for (const { b } of chain) {
+        // eje del plegado; el lado lejano (el de p en plano) sube 90°
+        const ax = [b.x2 - b.x1, b.y2 - b.y1, 0], L = Math.hypot(ax[0], ax[1]); const a = [ax[0] / L, ax[1] / L, 0];
+        let n = [-a[1], a[0], 0];
+        const sBase = n[0] * (bp[0] - b.x1) + n[1] * (bp[1] - b.y1); if (sBase > 0) n = [-n[0], -n[1], 0];
+        const z = b.down ? -1 : 1;
+        const k = [n[1] * z, -n[0] * z, 0]; // n × (0,0,z)
+        const th = b.angle * Math.PI / 180, c = Math.cos(th), s = Math.sin(th);
+        const d = [v[0] - b.x1, v[1] - b.y1, v[2]];
+        const kd = k[0] * d[0] + k[1] * d[1] + k[2] * d[2];
+        const cr = [k[1] * d[2] - k[2] * d[1], k[2] * d[0] - k[0] * d[2], k[0] * d[1] - k[1] * d[0]];
+        v = [b.x1 + d[0] * c + cr[0] * s + k[0] * kd * (1 - c), b.y1 + d[1] * c + cr[1] * s + k[1] * kd * (1 - c), d[2] * c + cr[2] * s + k[2] * kd * (1 - c)];
+      }
+      return v;
+    };
+    const F = faces.map(f => { const cp = inPoly(polyCenter(f), f) ? polyCenter(f) : f[0].map((v, i) => (v + f[Math.floor(f.length / 2)][i]) / 2); const ch = chainTo(cp);
+      // esquina entre dos plegados que se cruzan: en la chapa real va recortada, no se dibuja
+      const corner = ch.some((h1, i) => ch.some((h2, j) => j > i && Math.abs((h1.b.x2 - h1.b.x1) * (h2.b.y2 - h2.b.y1) - (h1.b.y2 - h1.b.y1) * (h2.b.x2 - h2.b.x1)) > 1e-6 * h1.b.len * h2.b.len));
+      return { pts: f.map(p => xf(ch, p)), flat: f, chain: ch, holes: [], corner }; }).filter(f => !f.corner);
+    for (const h of holes) {
+      const c = polyCenter(h); const f = F.find(ff => inPoly(c, ff.flat)) || F[0];
+      f.holes.push(h.map(p => xf(f.chain, p)));
+    }
+    // orden sugerido: primero los plegados más alejados de la cara base
+    const order = bends.map(b => { const m = [(b.x1 + b.x2) / 2, (b.y1 + b.y2) / 2]; return { b, d: Math.hypot(m[0] - bp[0], m[1] - bp[1]) }; }).sort((a, c) => c.d - a.d).map(o => o.b);
+    return { faces: F, bends, order };
+  }
+  // dibuja el modelo en perspectiva dentro de una caja (x, y, w, h) en puntos
+  function draw3D(ops, model, box) {
+    const all = model.faces.flatMap(f => f.pts); if (!all.length) return;
+    const mn = [0, 1, 2].map(i => Math.min(...all.map(p => p[i]))), mx = [0, 1, 2].map(i => Math.max(...all.map(p => p[i])));
+    const ctr = mn.map((v, i) => (v + mx[i]) / 2), size = Math.max(...mx.map((v, i) => v - mn[i]), 1);
+    const az = -35 * Math.PI / 180, el = 32 * Math.PI / 180, dist = size * 3.2;
+    const cam = p => {
+      const x = p[0] - ctr[0], y = p[1] - ctr[1], z = p[2] - ctr[2];
+      const x1 = x * Math.cos(az) - y * Math.sin(az), y1 = x * Math.sin(az) + y * Math.cos(az);
+      const y2 = y1 * Math.cos(el) - z * Math.sin(el), z2 = y1 * Math.sin(el) + z * Math.cos(el);
+      const f = dist / (dist + y2); return [x1 * f, -z2 * f, y2];
+    };
+    const proj = model.faces.map(f => ({ f, P: f.pts.map(cam), H: f.holes.map(h => h.map(cam)) }));
+    const pts2 = proj.flatMap(o => o.P);
+    const bx = [Math.min(...pts2.map(p => p[0])), Math.max(...pts2.map(p => p[0]))], by = [Math.min(...pts2.map(p => p[1])), Math.max(...pts2.map(p => p[1]))];
+    const k = Math.min(box.w / Math.max(bx[1] - bx[0], 1e-6), box.h / Math.max(by[1] - by[0], 1e-6));
+    const ox = box.x + (box.w - (bx[1] - bx[0]) * k) / 2 - bx[0] * k, oy = box.y + (box.h - (by[1] - by[0]) * k) / 2 - by[0] * k;
+    const T = p => [ox + p[0] * k, oy + p[1] * k];
+    const light = (() => { const l = [0.4, -0.5, 0.75], L = Math.hypot(...l); return l.map(v => v / L); })();
+    proj.map(o => ({ ...o, depth: o.P.reduce((a, p) => a + p[2], 0) / o.P.length })).sort((a, b) => b.depth - a.depth).forEach(o => {
+      const q = o.f.pts; let nrm = [0, 0, 0];
+      for (let i = 0; i < q.length; i++) { const a = q[i], b = q[(i + 1) % q.length]; nrm[0] += (a[1] - b[1]) * (a[2] + b[2]); nrm[1] += (a[2] - b[2]) * (a[0] + b[0]); nrm[2] += (a[0] - b[0]) * (a[1] + b[1]); }
+      const nl = Math.hypot(...nrm) || 1; const lam = Math.abs((nrm[0] * light[0] + nrm[1] * light[1] + nrm[2] * light[2]) / nl);
+      const g = 0.62 + 0.3 * lam;
+      ops.push({ op: 'fpoly', pts: o.P.map(T), fill: [g * 0.93, g * 0.95, g], color: [0.25, 0.27, 0.3], width: 0.7 });
+      for (const h of o.H) ops.push({ op: 'fpoly', pts: h.map(T), fill: [1, 1, 1], color: [0.25, 0.27, 0.3], width: 0.5 });
+    });
+  }
+
   function buildDocument(job) {
     // job: { result, parts, material, thickness, sheetName, date }
     const { result, parts } = job;
@@ -522,30 +705,57 @@ const Engine = (() => {
       pages.push({ w: PW, h: PH, ops });
     });
 
-    // Una página por pieza con plegados acotados
+    // Una página por pieza: desarrollo acotado con plegados numerados, vista 3D plegada y secuencia
     for (const p of parts) {
       const ops = [];
       header(ops, trunc(p.label, 70), `${p.client ? p.client + ' · ' : ''}${matTxt} · ${fmt(p.w)} x ${fmt(p.h)} mm · Cantidad ${p.qty} · ${p.bends} plegado${p.bends === 1 ? '' : 's'}`);
-      const top = M + 60, availW = PW - 2 * M - 120, availH = PH - top - M - 50;
+      let model = null; try { model = foldModel(p); } catch (e) { model = null; }
+      const split = 470;  // izquierda: desarrollo; derecha: 3D y secuencia
+      ops.push({ op: 'text', x: M, y: M + 44, s: 'Desarrollo (chapa plana)', size: 10, bold: true });
+      const top = M + 70, availW = split - M - 110, availH = PH - top - M - 50;
       const k = Math.min(availW / p.w, availH / p.h);
-      const ox = M + 60 + (availW - p.w * k) / 2, oy = top + (availH - p.h * k) / 2;
+      const ox = M + 50 + (availW - p.w * k) / 2, oy = top + (availH - p.h * k) / 2;
       const tx = (x, y) => [ox + x * k, oy + (p.h - y) * k];
       drawGeo(ops, p.geo, tx);
-      // cotas generales
       dimH(ops, tx(0, 0), tx(p.w, 0), 22, `${fmt(p.w)}`);
       dimV(ops, tx(0, 0), tx(0, p.h), -22, `${fmt(p.h)}`);
-      // cotas de plegado: distancia desde el borde
       for (const b of p.bendLines) {
         if (b.dir === 'h') {
           const [px, py] = tx(p.w, b.pos);
-          ops.push({ op: 'line', x1: px + 4, y1: py, x2: px + 26, y2: py, color: COLORS.bend, width: 0.4 });
-          ops.push({ op: 'text', x: px + 30, y: py + 3, s: `${fmt(b.pos)} mm`, size: 8.5, color: COLORS.bend });
+          ops.push({ op: 'line', x1: px + 4, y1: py, x2: px + 22, y2: py, color: COLORS.bend, width: 0.4 });
+          ops.push({ op: 'text', x: px + 25, y: py + 3, s: `${fmt(b.pos)} mm`, size: 8.5, color: COLORS.bend });
         } else if (b.dir === 'v') {
           const [px, py] = tx(b.pos, p.h);
-          ops.push({ op: 'line', x1: px, y1: py - 4, x2: px, y2: py - 18, color: COLORS.bend, width: 0.4 });
-          ops.push({ op: 'text', x: px, y: py - 22, s: `${fmt(b.pos)} mm`, size: 8.5, color: COLORS.bend, align: 'center' });
+          ops.push({ op: 'line', x1: px, y1: py - 4, x2: px, y2: py - 16, color: COLORS.bend, width: 0.4 });
+          ops.push({ op: 'text', x: px, y: py - 20, s: `${fmt(b.pos)} mm`, size: 8.5, color: COLORS.bend, align: 'center' });
         }
       }
+      // número de cada plegado sobre el desarrollo
+      if (model) model.order.forEach((b, i) => {
+        const [cx, cy] = tx((b.x1 + b.x2) / 2, (b.y1 + b.y2) / 2);
+        ops.push({ op: 'fpoly', pts: [[cx - 7, cy - 7], [cx + 7, cy - 7], [cx + 7, cy + 7], [cx - 7, cy + 7]], fill: COLORS.bend, color: COLORS.bend, width: 0.5 });
+        ops.push({ op: 'text', x: cx, y: cy + 3, s: String(i + 1), size: 8.5, bold: true, color: [1, 1, 1], align: 'center' });
+      });
+      // derecha: 3D
+      const rx = split + 10, rw = PW - M - rx;
+      ops.push({ op: 'line', x1: split, y1: M + 34, x2: split, y2: PH - M - 14, color: [0.85, 0.85, 0.85], width: 0.5 });
+      ops.push({ op: 'text', x: rx, y: M + 44, s: p.bends ? 'Pieza plegada (perspectiva)' : 'Pieza (perspectiva)', size: 10, bold: true });
+      const nb = model ? model.order.length : 0;
+      const box3d = { x: rx + 10, y: M + 58, w: rw - 20, h: Math.min(250, PH - M - 120 - nb * 13) };
+      if (model) draw3D(ops, model, box3d);
+      else ops.push({ op: 'text', x: rx, y: M + 70, s: 'No se pudo armar la vista 3D de este DXF.', size: 9, color: COLORS.muted });
+      // secuencia de plegado
+      let y = box3d.y + box3d.h + 22;
+      if (nb) {
+        ops.push({ op: 'text', x: rx, y, s: 'Cómo se pliega (orden sugerido)', size: 10, bold: true }); y += 16;
+        model.order.forEach((b, i) => {
+          const isH = Math.abs(b.y1 - b.y2) < 0.01, isV = Math.abs(b.x1 - b.x2) < 0.01;
+          const where = b.edge ? `a ${fmt(b.dist)} mm del borde ${b.edge}` : isH ? `a ${fmt(b.y1)} mm del borde inferior` : isV ? `a ${fmt(b.x1)} mm del borde izquierdo` : 'en diagonal';
+          ops.push({ op: 'text', x: rx, y, s: `${i + 1}.  Plegar a ${fmt(b.angle)}° hacia ${b.down ? 'abajo' : 'arriba'}, ${where} (largo ${fmt(b.len)} mm)`, size: 8.5 }); y += 13;
+        });
+        y += 4;
+        ops.push({ op: 'text', x: rx, y, s: 'Los plegados del DXF se toman a 90° hacia arriba. Confirmar ángulo y sentido con el plano.', size: 7.5, color: COLORS.muted });
+      } else ops.push({ op: 'text', x: rx, y, s: 'Sin plegados: va plana.', size: 9, color: COLORS.muted });
       legend(ops, M, PH - M);
       pages.push({ w: PW, h: PH, ops });
     }
@@ -597,6 +807,9 @@ const Engine = (() => {
           const pts = o.op === 'line' ? [[o.x1, o.y1], [o.x2, o.y2]] : o.pts;
           c.push(rgb(o.color || [0, 0, 0], true), `${n(o.width || 0.5)} w`, o.dash ? `[${o.dash.join(' ')}] 0 d` : '[] 0 d');
           c.push(pts.map((p, i) => `${n(p[0])} ${n(H - p[1])} ${i ? 'l' : 'm'}`).join(' ') + ' S');
+        } else if (o.op === 'fpoly') {
+          const path = o.pts.map((p, i) => `${n(p[0])} ${n(H - p[1])} ${i ? 'l' : 'm'}`).join(' ') + ' h';
+          c.push(rgb(o.fill || [1, 1, 1], false), rgb(o.color || [0, 0, 0], true), `${n(o.width || 0.5)} w [] 0 d`, path + (o.color === null ? ' f' : ' B'));
         } else if (o.op === 'rect') {
           if (o.fill) c.push(rgb(o.fill, false), `${n(o.x)} ${n(H - o.y - o.h)} ${n(o.w)} ${n(o.h)} re f`);
           if (o.stroke) c.push(rgb(o.stroke, true), `${n(o.width || 0.5)} w [] 0 d`, `${n(o.x)} ${n(H - o.y - o.h)} ${n(o.w)} ${n(o.h)} re S`);
@@ -647,6 +860,7 @@ const Engine = (() => {
       const dash = o.dash ? ` stroke-dasharray="${o.dash.join(' ')}"` : '';
       if (o.op === 'line') parts.push(`<line x1="${o.x1}" y1="${o.y1}" x2="${o.x2}" y2="${o.y2}" stroke="${col(o.color || [0, 0, 0])}" stroke-width="${o.width || 0.5}"${dash}/>`);
       else if (o.op === 'poly') parts.push(`<polyline fill="none" points="${o.pts.map(p => p.join(',')).join(' ')}" stroke="${col(o.color || [0, 0, 0])}" stroke-width="${o.width || 0.5}"${dash}/>`);
+      else if (o.op === 'fpoly') parts.push(`<polygon points="${o.pts.map(p => p.map(v => +v.toFixed(2)).join(',')).join(' ')}" fill="${col(o.fill || [1, 1, 1])}" stroke="${col(o.color || [0, 0, 0])}" stroke-width="${o.width || 0.5}" stroke-linejoin="round"/>`);
       else if (o.op === 'rect') parts.push(`<rect x="${o.x}" y="${o.y}" width="${o.w}" height="${o.h}" fill="${o.fill ? col(o.fill) : 'none'}" stroke="${o.stroke ? col(o.stroke) : 'none'}" stroke-width="${o.width || 0.5}"/>`);
       else if (o.op === 'text') parts.push(`<text x="${o.x}" y="${o.y}" font-family="Helvetica,Arial,sans-serif" font-size="${o.size}"${o.bold ? ' font-weight="bold"' : ''} fill="${col(o.color || [0.1, 0.1, 0.1])}" text-anchor="${o.align === 'center' ? 'middle' : o.align === 'right' ? 'end' : 'start'}">${esc(o.s)}</text>`);
     }
@@ -677,13 +891,31 @@ const Engine = (() => {
   }
 
   // ---------- Construir una pieza desde un archivo ----------
-  function makePart(fname, text, id) {
+  // Plegado agregado a mano: borde (inferior, superior, izquierdo, derecho), distancia, ángulo y sentido
+  function addBend(part, edge, dist, angle, down) {
+    const W = part.w, H = part.h;
+    const L = { inferior: [0, dist, W, dist], superior: [0, H - dist, W, H - dist], izquierdo: [dist, 0, dist, H], derecho: [W - dist, 0, W - dist, H] }[edge];
+    if (!L) throw new Error('Borde desconocido');
+    part.geo.push({ t: 'L', layer: 'PLEGADO', kind: 'bend', x1: L[0], y1: L[1], x2: L[2], y2: L[3], angle, down: !!down, edge, dist, added: true });
+    refreshBends(part);
+  }
+  function removeBend(part, idx) {
+    const added = part.geo.filter(o => o.added);
+    part.geo = part.geo.filter(o => o !== added[idx]);
+    refreshBends(part);
+  }
+  function refreshBends(part) {
+    part.bendLines = part.geo.filter(o => o.kind === 'bend' && o.t === 'L').map(o =>
+      Math.abs(o.y1 - o.y2) < 0.01 ? { dir: 'h', pos: o.y1 } : Math.abs(o.x1 - o.x2) < 0.01 ? { dir: 'v', pos: o.x1 } : { dir: 'd', pos: 0 });
+    part.bends = part.geo.filter(o => o.kind === 'bend').length;
+  }
+  function makePart(fname, text, id, ctx) {
     const raw = parseDXF(text);
     if (!raw.length) throw new Error('El archivo no tiene líneas, arcos ni polilíneas legibles');
-    const geo = normalize(raw).map(o => ({ ...o, kind: layerKind(o.layer) }));
+    const geo = normalize(raw).map(o => { let kind = layerKind(o.layer); if (kind === 'bend' && o.t !== 'L') kind = 'other'; return { ...o, kind }; });
     const cutGeo = geo.filter(o => o.kind === 'cut');
     const b = bbox(cutGeo.length ? cutGeo : geo);
-    const info = parseName(fname);
+    const info = parseName(fname, ctx);
     const bendLines = geo.filter(o => o.kind === 'bend' && o.t === 'L').map(o =>
       Math.abs(o.y1 - o.y2) < 0.01 ? { dir: 'h', pos: o.y1 } : Math.abs(o.x1 - o.x2) < 0.01 ? { dir: 'v', pos: o.x1 } : { dir: 'd', pos: 0 });
     return {
@@ -698,7 +930,7 @@ const Engine = (() => {
     return { id, file: label, name: label, label, qty, material, thickness, client: null, custom: true, geo, w, h, area: w * h, bends: 0, bendLines: [] };
   }
 
-  return { makeRect, toZip, parseDXF, parseName, makePart, nest, sheetGeometry, toDXF, buildDocument, toPDF, pageToSVG, bbox };
+  return { addBend, removeBend, parseMat, foldModel, makeRect, toZip, parseDXF, parseName, makePart, nest, sheetGeometry, toDXF, buildDocument, toPDF, pageToSVG, bbox };
 })();
 
 
@@ -762,6 +994,7 @@ const included = p => {
 
 // ---- archivos ----
 function renderFiles() {
+  if (orders.length) setTimeout(renderOrders, 0);
   $('nfiles').textContent = parts.length ? `${parts.length}` : '';
   $('sampleNote').hidden = !isSample || !parts.length;
   $('files').innerHTML = parts.length ? parts.map(p => {
@@ -771,17 +1004,41 @@ function renderFiles() {
     return `<li class="${on ? '' : 'off'}" data-id="${p.id}">
       <div class="nm" title="${esc(p.file)}">${esc(p.label)}</div>
       <div class="qty"><input type="number" min="0" value="${p.qty}" aria-label="Cantidad de ${esc(p.label)}"><button class="x" aria-label="Quitar ${esc(p.label)}">✕</button></div>
-      <div class="meta">${num(p.w)} x ${num(p.h)} mm ${tags}${on ? '' : '<br>Otro material o espesor: no entra en este nesting'}</div></li>`;
+      <div class="meta">${num(p.w)} x ${num(p.h)} mm ${tags}${on ? '' : '<br>Otro material o espesor: no entra en este nesting'}</div>
+      <details class="bend"${openBend === p.id ? ' open' : ''}><summary>+ Agregar plegado</summary>
+        <form data-id="${p.id}">
+          <label>Medido desde<select name="edge"><option value="inferior">Borde inferior</option><option value="superior">Borde superior</option><option value="izquierdo">Borde izquierdo</option><option value="derecho">Borde derecho</option></select></label>
+          <label>Distancia (mm)<input name="dist" type="number" min="0.1" step="0.1" required inputmode="decimal"></label>
+          <label>Ángulo (°)<input name="ang" type="number" min="1" max="180" step="1" value="90" required></label>
+          <label>Sentido<select name="dir"><option value="0">Hacia arriba</option><option value="1">Hacia abajo</option></select></label>
+          <button class="btn" type="submit">Agregar plegado</button>
+        </form>
+        ${p.geo.some(o => o.added) ? `<ul class="bl">${p.geo.filter(o => o.added).map((o, i) => `<li>${num(o.dist)} mm del borde ${o.edge} · ${num(o.angle)}° ${o.down ? 'abajo' : 'arriba'}<button class="x" type="button" data-bend="${i}" aria-label="Quitar plegado">✕</button></li>`).join('')}</ul>` : ''}
+      </details></li>`;
   }).join('') : '<li style="border:0;color:var(--muted)">Todavía no hay archivos.</li>';
 }
 $('files').addEventListener('input', e => {
-  if (e.target.type !== 'number') return;
-  const p = parts.find(p => p.id == e.target.closest('li').dataset.id);
+  if (e.target.type !== 'number' || !e.target.closest('.qty')) return;
+  const p = parts.find(p => p.id == e.target.closest('li[data-id]').dataset.id);
   p.qty = Math.max(0, parseInt(e.target.value, 10) || 0); run(false);
 });
+let openBend = null;
+$('files').addEventListener('submit', e => {
+  e.preventDefault();
+  const f = e.target, p = parts.find(p => p.id == f.dataset.id); if (!p) return;
+  const edge = f.edge.value, dist = parseFloat(f.dist.value), ang = parseFloat(f.ang.value), down = f.dir.value === '1';
+  const lim = edge === 'inferior' || edge === 'superior' ? p.h : p.w;
+  if (!(dist > 0 && dist < lim)) { flash(`La distancia tiene que estar entre 0 y ${num(lim)} mm.`); return; }
+  if (!(ang > 0 && ang <= 180)) { flash('El ángulo va de 1 a 180°.'); return; }
+  Engine.addBend(p, edge, dist, ang, down); openBend = p.id;
+  flash(`Plegado agregado a ${p.label}: ${num(dist)} mm del borde ${edge}, ${num(ang)}°.`);
+  run(false);
+});
+$('files').addEventListener('toggle', e => { if (e.target.classList.contains('bend')) { const id = +e.target.closest('li[data-id]').dataset.id; if (e.target.open) openBend = id; else if (openBend === id) openBend = null; } }, true);
 $('files').addEventListener('click', e => {
+  if (e.target.dataset.bend !== undefined) { const p = parts.find(p => p.id == e.target.closest('li[data-id]').dataset.id); Engine.removeBend(p, +e.target.dataset.bend); run(false); return; }
   if (!e.target.classList.contains('x')) return;
-  parts = parts.filter(p => p.id != e.target.closest('li').dataset.id); run();
+  parts = parts.filter(p => p.id != e.target.closest('li[data-id]').dataset.id); run();
 });
 
 $('customForm').addEventListener('submit', e => {
@@ -817,6 +1074,100 @@ document.addEventListener('paste', e => {
     e.preventDefault(); if (isSample) { parts = []; isSample = false; chosenMat = null; }
     addFile(`pegado ${nextId}.dxf`, t); run();
   }
+});
+
+// ---- pedidos desde la carpeta 01_CORTES DEL DIA ----
+let orders = [];  // { name, files: [{ name, sub, get: () => Promise<File> }] }
+const isDxf = n => /\.dxf$/i.test(n);
+const skipDir = n => /^00_|^\./.test(n);
+function setOrders(list, root) {
+  orders = list.filter(o => o.files.length).sort((a, b) => {
+    const sa = /^S\d/i.test(a.name), sb = /^S\d/i.test(b.name);
+    return sa !== sb ? (sa ? -1 : 1) : a.name.localeCompare(b.name, 'es', { numeric: true });
+  });
+  $('ordHint').textContent = orders.length ? `${root || 'Carpeta'}: ${orders.length} pedidos con DXF (sin los archivados).` : 'No encontré carpetas de pedidos con DXF. ¿Es 01_CORTES DEL DIA?';
+  $('ordPick').textContent = 'Elegir otra carpeta';
+  $('ordFilter').hidden = $('ordList').hidden = $('ordLoad').hidden = !orders.length;
+  renderOrders();
+}
+function renderOrders() {
+  const f = $('ordFilter').value.trim().toLowerCase();
+  const loaded = new Set(parts.map(p => p.src).filter(Boolean));
+  $('ordList').innerHTML = orders.map((o, i) => {
+    if (f && !o.name.toLowerCase().includes(f)) return '';
+    const done = o.files.every(x => loaded.has(o.name + '/' + x.sub + x.name));
+    return `<li><label><input type="checkbox" data-i="${i}"${done ? ' disabled checked' : ''}><span>${esc(o.name)}<small>${o.files.length} DXF${done ? ' · ya cargado' : ''}</small></span></label></li>`;
+  }).join('') || '<li>No hay pedidos con ese nombre.</li>';
+  updOrdBtn();
+}
+const updOrdBtn = () => { $('ordLoad').disabled = !$('ordList').querySelector('input:checked:not(:disabled)'); };
+$('ordList').addEventListener('change', updOrdBtn);
+$('ordFilter').addEventListener('input', renderOrders);
+async function scanHandle(h) {
+  const list = [];
+  for await (const [name, e] of h.entries()) {
+    if (e.kind !== 'directory' || skipDir(name)) continue;
+    const o = { name, files: [] };
+    const walk = async (d, sub, depth) => {
+      for await (const [n, x] of d.entries()) {
+        if (x.kind === 'file' && isDxf(n)) o.files.push({ name: n, sub, get: () => x.getFile() });
+        else if (x.kind === 'directory' && depth < 3 && !skipDir(n)) await walk(x, sub + n + '/', depth + 1);
+      }
+    };
+    await walk(e, '', 0);
+    list.push(o);
+  }
+  setOrders(list, h.name);
+}
+// recordar la carpeta (Chrome/Edge) para la próxima vez
+const idb = () => new Promise((ok, ko) => { const r = indexedDB.open('optimizador', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
+async function kv(key, val) {
+  try {
+    const db = await idb();
+    return await new Promise(ok => { const tx = db.transaction('kv', val === undefined ? 'readonly' : 'readwrite'); const st = tx.objectStore('kv'); const r = val === undefined ? st.get(key) : st.put(val, key); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null); });
+  } catch (e) { return null; }
+}
+let savedDir = null;
+(async () => { savedDir = await kv('cortesDir'); if (savedDir) { $('ordPick').textContent = `Abrir ${savedDir.name}`; $('ordHint').textContent = 'Última carpeta usada: ' + savedDir.name + '. Tocá para volver a leerla.'; } })();
+$('ordPick').addEventListener('click', async () => {
+  if (savedDir && !orders.length) {
+    try { if ((await savedDir.requestPermission({ mode: 'read' })) === 'granted') { await scanHandle(savedDir); return; } } catch (e) {}
+  }
+  if (window.showDirectoryPicker) {
+    try { const h = await window.showDirectoryPicker({ id: 'cortes', mode: 'read' }); savedDir = h; kv('cortesDir', h); await scanHandle(h); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  $('ordInput').click();
+});
+$('ordInput').addEventListener('change', e => {
+  const map = new Map(); let root = '';
+  for (const f of e.target.files) {
+    const seg = (f.webkitRelativePath || f.name).split('/'); root = seg[0];
+    if (seg.length < 3 || !isDxf(f.name) || seg.slice(1, -1).some(skipDir)) continue;
+    const name = seg[1];
+    if (!map.has(name)) map.set(name, { name, files: [] });
+    map.get(name).files.push({ name: f.name, sub: seg.slice(2, -1).map(x => x + '/').join(''), get: async () => f });
+  }
+  setOrders([...map.values()], root);
+  e.target.value = '';
+});
+$('ordLoad').addEventListener('click', async () => {
+  const pick = [...$('ordList').querySelectorAll('input:checked:not(:disabled)')].map(x => orders[+x.dataset.i]);
+  if (!pick.length) return;
+  if (isSample) { parts = []; isSample = false; chosenMat = null; }
+  const loaded = new Set(parts.map(p => p.src).filter(Boolean));
+  let n = 0, bad = 0; const before = parts.length;
+  $('ordLoad').disabled = true; flash('Leyendo DXF…');
+  for (const o of pick) for (const x of o.files) {
+    const src = o.name + '/' + x.sub + x.name; if (loaded.has(src)) continue;
+    try { const f = await x.get(); const p = Engine.makePart(x.name, await f.text(), nextId++, o.name + '/' + x.sub); p.src = src; parts.push(p); n++; }
+    catch (err) { bad++; }
+  }
+  // si lo nuevo no es del material que se está viendo, mostrar el material con más piezas nuevas
+  const fresh = parts.slice(before);
+  if (fresh.length && chosenMat && chosenMat !== 'all' && !fresh.some(included)) chosenMat = null;
+  flash(`Cargados ${n} DXF de ${pick.length} pedido${pick.length > 1 ? 's' : ''}${bad ? ` (${bad} no se pudieron leer)` : ''}.`);
+  run(); renderOrders();
 });
 
 // ---- nesting ----
