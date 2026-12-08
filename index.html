@@ -45,6 +45,16 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .tag{display:inline-block;font-size:12px;padding:0 6px;border-radius:4px;background:var(--steel2);color:var(--ink);margin-right:4px}
 .tag.warn{background:var(--laserSoft);color:var(--laser)}
 .note{font-size:13px;color:var(--muted);padding:0 14px 12px}
+.custom{margin:0 12px 12px;border:1px solid var(--line);border-radius:8px}
+.custom summary{cursor:pointer;padding:10px 12px;font-weight:600;font-size:14px;min-height:44px;display:flex;align-items:center}
+.custom summary:focus-visible{outline:2px solid var(--laser);outline-offset:2px}
+.custom form{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 12px 12px}
+.custom label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:2px}
+.custom label.full{grid-column:1/-1}
+.custom input,.custom select,.bar .sz input{font:inherit;font-size:16px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);width:100%}
+.custom button{grid-column:1/-1}
+.bar .sz{display:flex;gap:6px;align-items:end}
+.bar .sz input{width:84px;font-size:15px;min-height:38px;background:var(--panel)}
 /* centro */
 .bar{display:flex;flex-wrap:wrap;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);align-items:end}
 .bar label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:2px}
@@ -77,15 +87,26 @@ header p{margin:0;color:var(--muted);font-size:13px}
 </style>
 </head>
 <body>
-<header><h1>Optimizador de <b>cortes</b></h1><p id="sub">Sube los DXF, elige placa y espesor, y descarga el PDF y el DXF del nesting.</p></header>
+<header><h1>Optimizador de <b>cortes</b></h1><p id="sub">Sube DXF o agrega cortes a medida, elige placa y espesor, y descarga el PDF y el DXF del nesting.</p></header>
 <main class="app">
   <section class="col" aria-label="Archivos">
-    <h2>Archivos DXF <span id="nfiles"></span></h2>
+    <h2>Piezas <span id="nfiles"></span></h2>
     <div class="drop" id="drop" tabindex="0" role="button" aria-label="Elegir archivos DXF">
       <strong>Arrastra tus DXF aquí</strong>
       <small>o haz clic para elegirlos, o pégalos con Ctrl+V</small>
     </div>
     <input type="file" id="pick" accept=".dxf" multiple hidden>
+    <details class="custom" id="customBox">
+      <summary>+ Agregar corte a medida</summary>
+      <form id="customForm" autocomplete="off">
+        <label class="full">Nombre<input id="cName" placeholder="Ej: tapa 300x200"></label>
+        <label>Ancho (mm)<input id="cW" type="number" min="1" step="0.1" required inputmode="decimal"></label>
+        <label>Alto (mm)<input id="cH" type="number" min="1" step="0.1" required inputmode="decimal"></label>
+        <label>Cantidad<input id="cQ" type="number" min="1" step="1" value="1" required></label>
+        <label>Material<select id="cMat"></select></label>
+        <button class="btn main" type="submit">Agregar</button>
+      </form>
+    </details>
     <ul class="files" id="files"></ul>
     <div class="note" id="sampleNote">Cargado con un ejemplo. Bórralo con la ✕ o sube los tuyos.</div>
   </section>
@@ -93,6 +114,10 @@ header p{margin:0;color:var(--muted);font-size:13px}
   <section class="col" aria-label="Placa">
     <div class="bar">
       <label>Tamaño de chapa<select id="sheet"></select></label>
+      <div class="sz" id="customSheet" hidden>
+        <label>Largo (mm)<input type="number" id="sheetW" value="2440" min="100" step="1"></label>
+        <label>Ancho (mm)<input type="number" id="sheetH" value="1220" min="100" step="1"></label>
+      </div>
       <label>Material y espesor<select id="mat"></select></label>
       <label>Separación (mm)<input type="number" id="gap" value="5" min="0" step="0.5"></label>
       <label>Margen (mm)<input type="number" id="margin" value="10" min="0" step="1"></label>
@@ -636,7 +661,13 @@ const Engine = (() => {
     };
   }
 
-  return { toZip, parseDXF, parseName, makePart, nest, sheetGeometry, toDXF, buildDocument, toPDF, pageToSVG, bbox };
+  // Pieza rectangular cargada a mano
+  function makeRect(label, w, h, qty, material, thickness, id) {
+    const geo = [[0, 0, w, 0], [w, 0, w, h], [w, h, 0, h], [0, h, 0, 0]].map(([x1, y1, x2, y2]) => ({ t: 'L', layer: 'CORTE', kind: 'cut', x1, y1, x2, y2 }));
+    return { id, file: label, name: label, label, qty, material, thickness, client: null, custom: true, geo, w, h, area: w * h, bends: 0, bendLines: [] };
+  }
+
+  return { makeRect, toZip, parseDXF, parseName, makePart, nest, sheetGeometry, toDXF, buildDocument, toPDF, pageToSVG, bbox };
 })();
 
 
@@ -666,7 +697,12 @@ function addFile(name, text) {
 SAMPLES.forEach(s => addFile(s.name, s.text));
 
 // ---- selects ----
-$('sheet').innerHTML = SHEETS.map((s, i) => `<option value="${i}">${s[1]} x ${s[0]} mm</option>`).join('');
+$('sheet').innerHTML = SHEETS.map((s, i) => `<option value="${i}">${s[1]} x ${s[0]} mm</option>`).join('') + '<option value="custom">Medida personalizada…</option>';
+const sheetSize = () => {
+  if ($('sheet').value !== 'custom') return SHEETS[+$('sheet').value];
+  const a = Math.max(100, +$('sheetW').value || 0), b = Math.max(100, +$('sheetH').value || 0);
+  return [Math.max(a, b), Math.min(a, b)];
+};
 function matOptions() {
   const opts = MATERIALS.map(([m, t, c]) => ({ m, t, label: `${m} ${num(t)} mm${c ? ' (' + c + ')' : ''}` }));
   for (const p of parts) if (p.material && p.thickness && !opts.some(o => o.m === p.material && Math.abs(o.t - p.thickness) < 0.05))
@@ -681,6 +717,9 @@ function matOptions() {
     return `<option value="${esc(k)}"${k === chosenMat ? ' selected' : ''}>${esc(o.label)}${n ? ` · ${n} pzas` : ''}</option>`;
   }).join('');
   if (chosenMat === 'all') $('mat').value = 'all';
+  const keep = $('cMat').value;
+  $('cMat').innerHTML = opts.map(o => `<option value="${esc(matKey(o.m, o.t))}">${esc(o.m)} ${num(o.t)} mm</option>`).join('');
+  $('cMat').value = keep && [...$('cMat').options].some(x => x.value === keep) ? keep : (chosenMat !== 'all' ? chosenMat : $('cMat').options[0].value);
 }
 const included = p => {
   if (chosenMat === 'all') return true;
@@ -696,7 +735,7 @@ function renderFiles() {
   $('files').innerHTML = parts.length ? parts.map(p => {
     const on = included(p);
     const tags = [p.material ? `<span class="tag">${esc(p.material)} ${p.thickness ? num(p.thickness) + ' mm' : ''}</span>` : `<span class="tag warn">sin material</span>`,
-      p.bends ? `<span class="tag">${p.bends} plegado${p.bends > 1 ? 's' : ''}</span>` : ''].join('');
+      p.bends ? `<span class="tag">${p.bends} plegado${p.bends > 1 ? 's' : ''}</span>` : '', p.custom ? '<span class="tag">a medida</span>' : ''].join('');
     return `<li class="${on ? '' : 'off'}" data-id="${p.id}">
       <div class="nm" title="${esc(p.file)}">${esc(p.label)}</div>
       <div class="qty"><input type="number" min="0" value="${p.qty}" aria-label="Cantidad de ${esc(p.label)}"><button class="x" aria-label="Quitar ${esc(p.label)}">✕</button></div>
@@ -711,6 +750,20 @@ $('files').addEventListener('input', e => {
 $('files').addEventListener('click', e => {
   if (!e.target.classList.contains('x')) return;
   parts = parts.filter(p => p.id != e.target.closest('li').dataset.id); run();
+});
+
+$('customForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const w = parseFloat($('cW').value), h = parseFloat($('cH').value), q = Math.max(1, parseInt($('cQ').value, 10) || 1);
+  if (!(w > 0 && h > 0)) { flash('Pon ancho y alto mayores que cero.'); return; }
+  const [m, t] = $('cMat').value.split('|');
+  if (isSample) { parts = []; isSample = false; }
+  const label = $('cName').value.trim() || `Corte ${num(w)}x${num(h)}`;
+  parts.push(Engine.makeRect(label, w, h, q, m, parseFloat(t), nextId++));
+  chosenMat = $('cMat').value;
+  $('cName').value = ''; $('cW').value = ''; $('cH').value = ''; $('cQ').value = 1; $('cW').focus();
+  flash(`Agregado: ${label} x${q}`);
+  run();
 });
 
 function readFiles(list) {
@@ -737,13 +790,14 @@ document.addEventListener('paste', e => {
 });
 
 // ---- nesting ----
-['sheet', 'gap', 'margin', 'rot'].forEach(id => $(id).addEventListener('change', () => run(false)));
+['sheet', 'sheetW', 'sheetH', 'gap', 'margin', 'rot'].forEach(id => $(id).addEventListener('change', () => run(false)));
 $('mat').addEventListener('change', e => { chosenMat = e.target.value; run(false); });
 
 function run(rebuildMat = true) {
   if (rebuildMat) matOptions();
   renderFiles();
-  const [W, H] = SHEETS[+$('sheet').value];
+  const [W, H] = sheetSize();
+  $('customSheet').hidden = $('sheet').value !== 'custom';
   const use = parts.filter(p => included(p) && p.qty > 0);
   result = Engine.nest(use, W, H, { gap: +$('gap').value || 0, margin: +$('margin').value || 0, rotate: $('rot').checked });
   cur = Math.min(cur, Math.max(0, result.sheets.length - 1));
