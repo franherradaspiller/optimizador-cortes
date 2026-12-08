@@ -147,7 +147,6 @@ header p{margin:0;color:var(--muted);font-size:13px}
       <label>Material y espesor<select id="mat"></select></label>
       <label>Separación (mm)<input type="number" id="gap" value="5" min="0" step="0.5"></label>
       <label>Margen (mm)<input type="number" id="margin" value="10" min="0" step="1"></label>
-      <label class="chk"><input type="checkbox" id="rot" checked> Girar piezas</label>
     </div>
     <div class="stats" id="stats"></div>
     <div class="hand" id="hand"><span id="handTxt">Arrastrá una pieza para moverla (en el celular, mantenela apretada). Tocá una o varias y apretá Girar 90°.</span><button class="btn" id="rotBtn" type="button" disabled>↻ Girar 90°</button><button class="btn" id="selClear" type="button" hidden>Quitar selección</button><button class="btn" id="reflow" type="button" hidden>Volver al acomodo automático</button></div>
@@ -389,12 +388,14 @@ const Engine = (() => {
       splitFree(s, r);
     }
     for (const it of rest) {
-      const fitsEmpty = (it.w <= W && it.h <= H) || (allowRotate && it.h <= W && it.w <= H);
-      if (!fitsEmpty) { unplaced.push(it); continue; }
+      // sin giro automático, salvo que la pieza solo entre girada en la placa
+      const straight = it.w <= W && it.h <= H, turned = it.h <= W && it.w <= H;
+      const rotOk = allowRotate || !straight;
+      if (!straight && !turned) { unplaced.push(it); continue; }
       let done = false;
       const from = Math.min(pref[it.key] || 0, sheets.length);
-      for (let i = from; i < sheets.length; i++) { if (tryPlace(sheets[i], it, allowRotate)) { done = true; break; } }
-      if (!done) { const s = newSheet(); sheets.push(s); tryPlace(s, it, allowRotate); }
+      for (let i = from; i < sheets.length; i++) { if (tryPlace(sheets[i], it, rotOk)) { done = true; break; } }
+      if (!done) { const s = newSheet(); sheets.push(s); tryPlace(s, it, rotOk); }
     }
     return {
       W: sheetW, H: sheetH, gap, margin,
@@ -1108,7 +1109,7 @@ document.addEventListener('paste', e => {
 });
 
 // ---- nesting ----
-['sheet', 'sheetW', 'sheetH', 'gap', 'margin', 'rot'].forEach(id => $(id).addEventListener('change', () => { resetManual(); run(false); }));
+['sheet', 'sheetW', 'sheetH', 'gap', 'margin'].forEach(id => $(id).addEventListener('change', () => { resetManual(); run(false); }));
 $('mat').addEventListener('change', e => { chosenMat = e.target.value; resetManual(); run(); });
 $('reflow').addEventListener('click', () => { resetManual(); run(false); flash('Acomodo automático otra vez.'); });
 function resetManual() { manual = false; pins = {}; pref = {}; }
@@ -1119,7 +1120,7 @@ function run(rebuildMat = true) {
   const [W, H] = sheetSize();
   $('customSheet').hidden = $('sheet').value !== 'custom';
   const use = parts.filter(p => included(p) && p.qty > 0);
-  result = Engine.nest(use, W, H, { gap: +$('gap').value || 0, margin: +$('margin').value || 0, rotate: $('rot').checked, pins: manual ? pins : null, pref });
+  result = Engine.nest(use, W, H, { gap: +$('gap').value || 0, margin: +$('margin').value || 0, rotate: false, pins: manual ? pins : null, pref });
   pref = {};
   // en modo manual todo queda fijo donde está; lo nuevo entra en el espacio libre
   if (manual) { pins = {}; result.sheets.forEach((sh, i) => sh.placed.forEach(pl => { pins[pl.key] = { s: i, x: pl.x, y: pl.y, rot: pl.rot }; })); }
