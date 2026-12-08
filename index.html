@@ -66,11 +66,8 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .stats div{font-size:12px;color:var(--muted)}
 .stats b{display:block;font-size:24px;color:var(--ink);font-weight:700;line-height:1.1;white-space:nowrap}
 .stats b.hot{color:var(--laser)}
-.tabs{display:flex;gap:6px;padding:6px 14px;overflow-x:auto}
-.tabs button{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:5px 12px;border-radius:999px;cursor:pointer;white-space:nowrap;min-height:34px}
-.tabs button[aria-selected=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
-.stage{flex:1;position:relative;margin:6px 14px 14px;min-height:280px}
-.stage svg{position:absolute;inset:0;width:100%;height:100%}
+.stage{flex:1;position:relative;margin:6px 14px 14px;min-height:280px;overflow-y:auto;overscroll-behavior:contain}
+.stage svg{display:block;width:100%}
 .empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);text-align:center;padding:20px}
 .warnbox{margin:0 14px;padding:8px 10px;border-radius:6px;background:var(--laserSoft);color:var(--laser);font-size:13px}
 /* derecha */
@@ -81,7 +78,7 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .btn{font:inherit;font-weight:600;font-size:14px;min-height:44px;border-radius:8px;border:1px solid var(--ink);background:var(--panel);color:var(--ink);cursor:pointer}
 .btn.main{background:var(--laser);border-color:var(--laser);color:#fff}
 .btn:disabled{opacity:.4;cursor:default}
-.btn:focus-visible,.tabs button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--laser);outline-offset:2px}
+.btn:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--laser);outline-offset:2px}
 .msg{font-size:13px;color:var(--muted);min-height:1.2em}
 @media(max-width:1100px){.app{grid-template-columns:260px minmax(0,1fr);height:auto}.col.right{grid-column:1/-1;max-height:none}.pages{max-height:70vh}.stage{min-height:420px}}
 @media(max-width:700px){.app{grid-template-columns:minmax(0,1fr)}.stage{min-height:300px}.files{max-height:40vh}}
@@ -126,7 +123,6 @@ header p{margin:0;color:var(--muted);font-size:13px}
     </div>
     <div class="stats" id="stats"></div>
     <div class="warnbox" id="warn" hidden></div>
-    <div class="tabs" id="tabs" role="tablist"></div>
     <div class="stage" id="stage"><svg id="svg" role="img" aria-label="Nesting de la placa"></svg><div class="empty" id="empty" hidden></div></div>
   </section>
 
@@ -689,9 +685,8 @@ const esc = s => String(s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;'
 const num = n => (Math.round(n * 10) / 10).toString().replace('.', ',');
 const matKey = (m, t) => `${m}|${t}`;
 const numT = t => String(+(+t).toFixed(2)).replace('.', ',');
-let prevN = 0;
 
-let parts = [], nextId = 1, result = null, pages = [], cur = -1, isSample = true, chosenMat = null;
+let parts = [], nextId = 1, result = null, pages = [], isSample = true, chosenMat = null;
 
 function addFile(name, text) {
   try { parts.push(Engine.makePart(name, text, nextId++)); }
@@ -803,12 +798,9 @@ function run(rebuildMat = true) {
   $('customSheet').hidden = $('sheet').value !== 'custom';
   const use = parts.filter(p => included(p) && p.qty > 0);
   result = Engine.nest(use, W, H, { gap: +$('gap').value || 0, margin: +$('margin').value || 0, rotate: $('rot').checked });
-  const nS = result.sheets.length;
-  if (nS !== prevN) cur = nS > 1 ? -1 : 0; else if (cur >= nS) cur = nS > 1 ? -1 : 0;
-  prevN = nS;
   const [m, t] = chosenMat === 'all' ? [null, null] : chosenMat.split('|');
   pages = result.sheets.length ? Engine.buildDocument({ result, parts: use, material: m, thickness: t && parseFloat(t), date: new Date().toLocaleDateString('es-AR') }) : [];
-  renderStats(use); renderTabs(); drawSheet(); renderPages();
+  renderStats(use); drawSheet(); renderPages();
 }
 
 function renderStats(use) {
@@ -820,40 +812,31 @@ function renderStats(use) {
   $('warn').hidden = !big.length;
   $('warn').textContent = big.length ? `No entran en esta placa: ${big.join(', ')}. Prueba con una chapa más grande.` : '';
 }
-function renderTabs() {
-  $('tabs').innerHTML = (result.sheets.length > 1 ? `<button role="tab" aria-selected="${cur < 0}" data-i="-1">Todas (${result.sheets.length})</button>` : '') + result.sheets.map((s, i) => `<button role="tab" aria-selected="${i === cur}" data-i="${i}">Placa ${i + 1} · ${num(s.util * 100)} %</button>`).join('');
-}
-$('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { cur = +b.dataset.i; renderTabs(); drawSheet(); } });
 
 function drawSheet() {
   const svg = $('svg'), st = $('stage');
   const n = result.sheets.length;
   $('empty').hidden = n > 0;
-  if (!n) { svg.innerHTML = ''; $('empty').textContent = parts.length ? 'No hay piezas para este material y espesor. Cambia la selección de arriba.' : 'Sube DXF o agrega un corte a medida para ver el nesting.'; return; }
-  const Wp = st.clientWidth, Hp = st.clientHeight;
-  const list = cur < 0 ? result.sheets.map((s, i) => [s, i]) : [[result.sheets[cur], cur]];
-  // grilla: elegir columnas que maximicen el tamaño de cada placa
-  let best = null;
-  for (let cols = 1; cols <= list.length; cols++) {
-    const rows = Math.ceil(list.length / cols), cw = Wp / cols, ch = Hp / rows;
-    const pad = list.length > 1 ? 22 : 28;
-    const k = Math.min((cw - 2 * pad) / result.W, (ch - 2 * pad - (list.length > 1 ? 14 : 0)) / result.H);
-    if (!best || k > best.k) best = { cols, cw, ch, k, pad };
-  }
-  const { cols, cw, ch, k } = best;
+  if (!n) { svg.innerHTML = ''; svg.setAttribute('height', 0); $('empty').textContent = parts.length ? 'No hay piezas para este material y espesor. Cambia la selección de arriba.' : 'Sube DXF o agrega un corte a medida para ver el nesting.'; return; }
+  const Wp = st.clientWidth, Hp = st.clientHeight, pad = 26, head = 22;
+  // una placa debajo de la otra; con una sola, que entre entera en el panel
+  let k = (Wp - 2 * pad) / result.W;
+  if (n === 1) k = Math.min(k, (Hp - 2 * pad - head) / result.H);
+  const cell = result.H * k + head + pad + 18;
   let h = '';
-  list.forEach(([s, i], j) => {
-    const cx0 = (j % cols) * cw, cy0 = Math.floor(j / cols) * ch + (list.length > 1 ? 14 : 0);
-    const ox = cx0 + (cw - result.W * k) / 2, oy = cy0 + (ch - (list.length > 1 ? 14 : 0) - result.H * k) / 2;
-    h += drawOne(s, i, ox, oy, k, list.length > 1);
+  result.sheets.forEach((s, i) => {
+    const ox = (Wp - result.W * k) / 2, oy = i * cell + head + 8;
+    h += drawOne(s, i, ox, oy, k, true);
   });
-  svg.setAttribute('viewBox', `0 0 ${Wp} ${Hp}`);
+  const total = n * cell;
+  svg.setAttribute('viewBox', `0 0 ${Wp} ${total}`);
+  svg.setAttribute('height', total);
   svg.innerHTML = h;
 }
 function drawOne(s, i, ox, oy, k, multi) {
   const X = x => (ox + x * k).toFixed(1), Y = y => (oy + (result.H - y) * k).toFixed(1);
   let h = `<rect x="${X(0)}" y="${Y(result.H)}" width="${(result.W * k).toFixed(1)}" height="${(result.H * k).toFixed(1)}" fill="var(--steel2)" stroke="var(--steel)" stroke-width="1.5" rx="2"/>`;
-  if (multi) h += `<text x="${X(0)}" y="${(+Y(result.H) - 6).toFixed(1)}" font-size="13" font-weight="600" fill="var(--ink)">Placa ${i + 1} · ${num(s.util * 100)} %</text>`;
+  if (multi) h += `<text x="${X(0)}" y="${(+Y(result.H) - 6).toFixed(1)}" font-size="13" font-weight="600" fill="var(--ink)">Placa ${i + 1} de ${result.sheets.length} · ${result.H} x ${result.W} mm · ${s.placed.length} piezas · ${num(s.util * 100)} %</text>`;
   for (const pl of s.placed) h += `<rect x="${X(pl.x)}" y="${Y(pl.y + pl.h)}" width="${(pl.w * k).toFixed(1)}" height="${(pl.h * k).toFixed(1)}" fill="var(--panel)" opacity=".85"/>`;
   for (const o of Engine.sheetGeometry(s)) {
     const stroke = o.kind === 'bend' ? 'var(--laser)' : 'var(--ink)', dash = o.kind === 'bend' ? ' stroke-dasharray="6 4"' : '';
