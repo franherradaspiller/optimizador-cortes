@@ -1086,6 +1086,7 @@ $('customForm').addEventListener('submit', e => {
   e.preventDefault();
   const w = parseFloat($('cW').value), h = parseFloat($('cH').value), q = Math.max(1, parseInt($('cQ').value, 10) || 1);
   if (!(w > 0 && h > 0)) { flash('Pon ancho y alto mayores que cero.'); return; }
+  keepLayout();
   const [m, t] = $('cMat').value ? $('cMat').value.split('|') : [null, null];
   const label = $('cName').value.trim() || `Corte ${num(w)}x${num(h)}`;
   parts.push(Engine.makeRect(label, w, h, q, m, t ? parseFloat(t) : null, nextId++));
@@ -1097,7 +1098,7 @@ $('customForm').addEventListener('submit', e => {
 function readFiles(list) {
   const fs = [...list].filter(f => /\.dxf$/i.test(f.name));
   if (!fs.length) { flash('Solo se aceptan archivos .dxf'); return; }
-  if (isSample) { parts = []; isSample = false; chosenMat = null; }
+  if (isSample) { parts = []; isSample = false; chosenMat = null; } else keepLayout();
   Promise.all(fs.map(f => f.text().then(t => addFile(f.name, t)))).then(() => run());
 }
 const drop = $('drop');
@@ -1112,7 +1113,7 @@ document.addEventListener('paste', e => {
   if (cd.files && cd.files.length) { e.preventDefault(); readFiles(cd.files); return; }
   const t = cd.getData('text');
   if (t && /SECTION/.test(t) && /ENTITIES/.test(t)) {
-    e.preventDefault(); if (isSample) { parts = []; isSample = false; chosenMat = null; }
+    e.preventDefault(); if (isSample) { parts = []; isSample = false; chosenMat = null; } else keepLayout();
     addFile(`pegado ${nextId}.dxf`, t); run();
   }
 });
@@ -1148,6 +1149,12 @@ function run(rebuildMat = true) {
   if (manual) pinAll();
   $('reflow').hidden = !manual;
   renderStats(use); drawSheet(); renderPages(); renderUsage();
+}
+// lo nuevo se suma al nesting que ya está: las piezas cargadas no se mueven
+function keepLayout() {
+  if (!result || !result.sheets.length || isSample) return;
+  if (chosenMat !== 'all') { chosenMat = 'all'; }
+  manual = true; pinAll();
 }
 function pinAll() { pins = {}; result.sheets.forEach(sh => sh.placed.forEach(pl => { pins[pl.key] = { s: sh.li, x: pl.x, y: pl.y, rot: pl.rot }; })); }
 
