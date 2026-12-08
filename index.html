@@ -70,6 +70,13 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .stage{flex:1;position:relative;margin:6px 14px 14px;min-height:280px;overflow-y:auto;overscroll-behavior:contain}
 .stage svg{display:block;width:100%}
 .empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);text-align:center;padding:20px}
+.hand{display:flex;align-items:center;gap:10px;margin:2px 14px 0;font-size:12px;color:var(--muted);flex-wrap:wrap}
+.hand .btn{min-height:32px;font-size:13px;padding:0 10px}
+.stage svg{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.pc{cursor:grab}
+.pc.drag{cursor:grabbing}
+.pc.drag .bx{fill:var(--laserSoft);stroke:var(--laser);stroke-width:1.5}
+.pc.bad .bx{stroke:var(--laser);stroke-dasharray:4 3}
 .warnbox{margin:0 14px;padding:8px 10px;border-radius:6px;background:var(--laserSoft);color:var(--laser);font-size:13px}
 /* derecha */
 .pages{flex:1;overflow:auto;padding:12px;background:var(--steel2);display:flex;flex-direction:column;gap:10px}
@@ -128,6 +135,7 @@ header p{margin:0;color:var(--muted);font-size:13px}
       <label class="chk"><input type="checkbox" id="rot" checked> Girar piezas</label>
     </div>
     <div class="stats" id="stats"></div>
+    <div class="hand" id="hand"><span id="handTxt">Mantené apretada una pieza y arrastrala para moverla. Doble clic la gira.</span><button class="btn" id="reflow" type="button" hidden>Volver al acomodo automático</button></div>
     <div class="warnbox" id="warn" hidden></div>
     <div class="stage" id="stage"><svg id="svg" role="img" aria-label="Nesting de la placa"></svg><div class="empty" id="empty" hidden></div></div>
   </section>
@@ -315,24 +323,43 @@ const Engine = (() => {
   }
 
   // ---------- Nesting (MaxRects, mejor ajuste por lado corto, con rotación 90°) ----------
+  // pins: { clave: { s, x, y, rot } } posiciones fijadas a mano (coordenadas de placa, con margen)
+  // pref: { clave: s } piezas desplazadas: buscan lugar desde esa placa en adelante
   function nest(parts, sheetW, sheetH, opts) {
     const gap = opts.gap, margin = opts.margin, allowRotate = opts.rotate !== false;
-    const W = sheetW - 2 * margin + gap, H = sheetH - 2 * margin + gap;
+    const pins = opts.pins || {}, pref = opts.pref || {};
+    const W = sheetW - 2 * margin + gap, H = sheetH - 2 * margin + gap, eps = 1e-6;
     const items = [];
-    for (const p of parts) for (let k = 0; k < p.qty; k++) items.push({ part: p, idx: k + 1, w: p.w + gap, h: p.h + gap });
+    for (const p of parts) for (let k = 0; k < p.qty; k++) items.push({ part: p, idx: k + 1, key: p.id + ':' + (k + 1), w: p.w + gap, h: p.h + gap });
     items.sort((a, b) => (b.w * b.h) - (a.w * a.h) || Math.max(b.w, b.h) - Math.max(a.w, a.h));
     const sheets = []; const unplaced = [];
     const newSheet = () => ({ free: [{ x: 0, y: 0, w: W, h: H }], placed: [] });
+    const rest = [];
+    // primero las fijadas a mano, si siguen siendo válidas
     for (const it of items) {
+      const pin = pins[it.key];
+      if (!pin) { rest.push(it); continue; }
+      const pw = pin.rot ? it.part.h : it.part.w, ph = pin.rot ? it.part.w : it.part.h;
+      const r = { x: pin.x - margin, y: pin.y - margin, w: pw + gap, h: ph + gap };
+      const inside = r.x >= -eps && r.y >= -eps && r.x + pw <= sheetW - 2 * margin + eps && r.y + ph <= sheetH - 2 * margin + eps;
+      while (inside && sheets.length <= pin.s) sheets.push(newSheet());
+      const s = sheets[pin.s];
+      const clash = !inside || s.placed.some(o => r.x < o.x + o.w + gap - eps && o.x < r.x + pw + gap - eps && r.y < o.y + o.h + gap - eps && o.y < r.y + ph + gap - eps);
+      if (clash) { rest.push(it); continue; }
+      s.placed.push({ part: it.part, idx: it.idx, key: it.key, x: r.x, y: r.y, rot: !!pin.rot, w: pw, h: ph, pinned: true });
+      splitFree(s, r);
+    }
+    for (const it of rest) {
       const fitsEmpty = (it.w <= W && it.h <= H) || (allowRotate && it.h <= W && it.w <= H);
       if (!fitsEmpty) { unplaced.push(it); continue; }
       let done = false;
-      for (const s of sheets) { if (tryPlace(s, it, allowRotate)) { done = true; break; } }
+      const from = Math.min(pref[it.key] || 0, sheets.length);
+      for (let i = from; i < sheets.length; i++) { if (tryPlace(sheets[i], it, allowRotate)) { done = true; break; } }
       if (!done) { const s = newSheet(); sheets.push(s); tryPlace(s, it, allowRotate); }
     }
     return {
       W: sheetW, H: sheetH, gap, margin,
-      sheets: sheets.map(s => {
+      sheets: sheets.filter(s => s.placed.length).map(s => {
         const placed = s.placed.map(pl => ({ ...pl, x: pl.x + margin, y: pl.y + margin }));
         const used = placed.reduce((a, pl) => a + pl.part.area, 0);
         return { placed, used, util: used / (sheetW * sheetH) };
@@ -355,7 +382,7 @@ const Engine = (() => {
       }
     }
     if (!best) return false;
-    s.placed.push({ part: it.part, idx: it.idx, x: best.x, y: best.y, rot: best.rot, w: best.w - (it.w - it.part.w), h: best.h - (it.h - it.part.h) });
+    s.placed.push({ part: it.part, idx: it.idx, key: it.key, x: best.x, y: best.y, rot: best.rot, w: best.w - (it.w - it.part.w), h: best.h - (it.h - it.part.h) });
     splitFree(s, best);
     return true;
   }
@@ -693,6 +720,7 @@ const matKey = (m, t) => `${m}|${t}`;
 const numT = t => String(+(+t).toFixed(2)).replace('.', ',');
 
 let parts = [], nextId = 1, result = null, pages = [], isSample = true, chosenMat = null;
+let manual = false, pins = {}, pref = {};  // acomodo a mano
 
 function addFile(name, text) {
   try { parts.push(Engine.makePart(name, text, nextId++)); }
@@ -791,8 +819,10 @@ document.addEventListener('paste', e => {
 });
 
 // ---- nesting ----
-['sheet', 'sheetW', 'sheetH', 'gap', 'margin', 'rot'].forEach(id => $(id).addEventListener('change', () => run(false)));
-$('mat').addEventListener('change', e => { chosenMat = e.target.value; run(); });
+['sheet', 'sheetW', 'sheetH', 'gap', 'margin', 'rot'].forEach(id => $(id).addEventListener('change', () => { resetManual(); run(false); }));
+$('mat').addEventListener('change', e => { chosenMat = e.target.value; resetManual(); run(); });
+$('reflow').addEventListener('click', () => { resetManual(); run(false); flash('Acomodo automático otra vez.'); });
+function resetManual() { manual = false; pins = {}; pref = {}; }
 
 function run(rebuildMat = true) {
   if (rebuildMat) matOptions();
@@ -800,7 +830,11 @@ function run(rebuildMat = true) {
   const [W, H] = sheetSize();
   $('customSheet').hidden = $('sheet').value !== 'custom';
   const use = parts.filter(p => included(p) && p.qty > 0);
-  result = Engine.nest(use, W, H, { gap: +$('gap').value || 0, margin: +$('margin').value || 0, rotate: $('rot').checked });
+  result = Engine.nest(use, W, H, { gap: +$('gap').value || 0, margin: +$('margin').value || 0, rotate: $('rot').checked, pins: manual ? pins : null, pref });
+  pref = {};
+  // en modo manual todo queda fijo donde está; lo nuevo entra en el espacio libre
+  if (manual) { pins = {}; result.sheets.forEach((sh, i) => sh.placed.forEach(pl => { pins[pl.key] = { s: i, x: pl.x, y: pl.y, rot: pl.rot }; })); }
+  $('reflow').hidden = !manual;
   const [m, t] = chosenMat === 'all' ? [null, null] : chosenMat.split('|');
   pages = result.sheets.length ? Engine.buildDocument({ result, parts: use, material: m, thickness: t && parseFloat(t), date: new Date().toLocaleDateString('es-AR') }) : [];
   renderStats(use); drawSheet(); renderPages(); renderUsage(m, t);
@@ -816,6 +850,7 @@ function renderStats(use) {
   $('warn').textContent = big.length ? `No entran en esta placa: ${big.join(', ')}. Prueba con una chapa más grande.` : '';
 }
 
+let view = null;
 function drawSheet() {
   const svg = $('svg'), st = $('stage');
   const n = result.sheets.length;
@@ -832,6 +867,7 @@ function drawSheet() {
     h += drawOne(s, i, ox, oy, k, true);
   });
   const total = n * cell;
+  view = { k, cell, ox: (Wp - result.W * k) / 2, oy0: head + 8 };
   svg.setAttribute('viewBox', `0 0 ${Wp} ${total}`);
   svg.setAttribute('height', total);
   svg.innerHTML = h;
@@ -840,22 +876,25 @@ function drawOne(s, i, ox, oy, k, multi) {
   const X = x => (ox + x * k).toFixed(1), Y = y => (oy + (result.H - y) * k).toFixed(1);
   let h = `<rect x="${X(0)}" y="${Y(result.H)}" width="${(result.W * k).toFixed(1)}" height="${(result.H * k).toFixed(1)}" fill="var(--steel2)" stroke="var(--steel)" stroke-width="1.5" rx="2"/>`;
   if (multi) h += `<text x="${X(0)}" y="${(+Y(result.H) - 6).toFixed(1)}" font-size="13" font-weight="600" fill="var(--ink)">Placa ${i + 1} de ${result.sheets.length} · ${result.H} x ${result.W} mm · ${s.placed.length} piezas · ${num(s.util * 100)} %</text>`;
-  for (const pl of s.placed) h += `<rect x="${X(pl.x)}" y="${Y(pl.y + pl.h)}" width="${(pl.w * k).toFixed(1)}" height="${(pl.h * k).toFixed(1)}" fill="var(--panel)" opacity=".85"/>`;
-  for (const o of Engine.sheetGeometry(s)) {
-    const stroke = o.kind === 'bend' ? 'var(--laser)' : 'var(--ink)', dash = o.kind === 'bend' ? ' stroke-dasharray="6 4"' : '';
-    if (o.t === 'L') h += `<line x1="${X(o.x1)}" y1="${Y(o.y1)}" x2="${X(o.x2)}" y2="${Y(o.y2)}" stroke="${stroke}" stroke-width="${o.kind === 'bend' ? 1.2 : 1.1}"${dash}/>`;
-    else if (o.t === 'C') h += `<circle cx="${X(o.cx)}" cy="${Y(o.cy)}" r="${(o.r * k).toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="1.1"/>`;
-    else {
-      const a1 = o.a1 * Math.PI / 180, a2 = o.a2 * Math.PI / 180; let sw = o.a2 - o.a1; while (sw <= 0) sw += 360;
-      h += `<path d="M${X(o.cx + o.r * Math.cos(a1))} ${Y(o.cy + o.r * Math.sin(a1))} A${(o.r * k).toFixed(1)} ${(o.r * k).toFixed(1)} 0 ${sw > 180 ? 1 : 0} 0 ${X(o.cx + o.r * Math.cos(a2))} ${Y(o.cy + o.r * Math.sin(a2))}" fill="none" stroke="${stroke}" stroke-width="1.1"${dash}/>`;
-    }
-  }
   for (const pl of s.placed) {
-    const w = pl.w * k, hh = pl.h * k; if (w < 40 || hh < 22) continue;
-    const fs = Math.max(10, Math.min(13, w / 14)); const chars = Math.floor(w / (fs * 0.6));
-    const lab = pl.part.label.length > chars ? pl.part.label.slice(0, chars - 1) + '…' : pl.part.label;
-    h += `<text x="${X(pl.x + pl.w / 2)}" y="${Y(pl.y + pl.h / 2)}" text-anchor="middle" font-size="${fs}" font-weight="600" fill="var(--blue)">${esc(lab)}</text>`;
-    if (hh > 2 * fs + 6) h += `<text x="${X(pl.x + pl.w / 2)}" y="${(+Y(pl.y + pl.h / 2) + fs + 2).toFixed(1)}" text-anchor="middle" font-size="${fs - 1}" fill="var(--muted)">${num(pl.part.w)} x ${num(pl.part.h)}${pl.rot ? ' ↻' : ''}</text>`;
+    h += `<g class="pc" data-key="${esc(pl.key)}" data-s="${i}"><rect class="bx" x="${X(pl.x)}" y="${Y(pl.y + pl.h)}" width="${(pl.w * k).toFixed(1)}" height="${(pl.h * k).toFixed(1)}" fill="var(--panel)" fill-opacity=".85" stroke="none"/>`;
+    for (const o of Engine.sheetGeometry({ placed: [pl] })) {
+      const stroke = o.kind === 'bend' ? 'var(--laser)' : 'var(--ink)', dash = o.kind === 'bend' ? ' stroke-dasharray="6 4"' : '';
+      if (o.t === 'L') h += `<line x1="${X(o.x1)}" y1="${Y(o.y1)}" x2="${X(o.x2)}" y2="${Y(o.y2)}" stroke="${stroke}" stroke-width="${o.kind === 'bend' ? 1.2 : 1.1}"${dash}/>`;
+      else if (o.t === 'C') h += `<circle cx="${X(o.cx)}" cy="${Y(o.cy)}" r="${(o.r * k).toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="1.1"/>`;
+      else {
+        const a1 = o.a1 * Math.PI / 180, a2 = o.a2 * Math.PI / 180; let sw = o.a2 - o.a1; while (sw <= 0) sw += 360;
+        h += `<path d="M${X(o.cx + o.r * Math.cos(a1))} ${Y(o.cy + o.r * Math.sin(a1))} A${(o.r * k).toFixed(1)} ${(o.r * k).toFixed(1)} 0 ${sw > 180 ? 1 : 0} 0 ${X(o.cx + o.r * Math.cos(a2))} ${Y(o.cy + o.r * Math.sin(a2))}" fill="none" stroke="${stroke}" stroke-width="1.1"${dash}/>`;
+      }
+    }
+    const w = pl.w * k, hh = pl.h * k;
+    if (w >= 40 && hh >= 22) {
+      const fs = Math.max(10, Math.min(13, w / 14)); const chars = Math.floor(w / (fs * 0.6));
+      const lab = pl.part.label.length > chars ? pl.part.label.slice(0, chars - 1) + '…' : pl.part.label;
+      h += `<text x="${X(pl.x + pl.w / 2)}" y="${Y(pl.y + pl.h / 2)}" text-anchor="middle" font-size="${fs}" font-weight="600" fill="var(--blue)" pointer-events="none">${esc(lab)}</text>`;
+      if (hh > 2 * fs + 6) h += `<text x="${X(pl.x + pl.w / 2)}" y="${(+Y(pl.y + pl.h / 2) + fs + 2).toFixed(1)}" text-anchor="middle" font-size="${fs - 1}" fill="var(--muted)" pointer-events="none">${num(pl.part.w)} x ${num(pl.part.h)}${pl.rot ? ' ↻' : ''}</text>`;
+    }
+    h += '</g>';
   }
   if (!multi) {
     h += `<text x="${(ox + result.W * k / 2).toFixed(1)}" y="${(oy + result.H * k + 18).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--muted)">${result.W} mm</text>`;
@@ -863,6 +902,94 @@ function drawOne(s, i, ox, oy, k, multi) {
   }
   return h;
 }
+// ---- mover piezas a mano ----
+const findPl = key => { for (let i = 0; i < result.sheets.length; i++) { const pl = result.sheets[i].placed.find(p => p.key === key); if (pl) return [i, pl]; } return [-1, null]; };
+function svgPt(e) { const svg = $('svg'), m = svg.getScreenCTM().inverse(); const p = svg.createSVGPoint(); p.x = e.clientX; p.y = e.clientY; return p.matrixTransform(m); }
+// punto de pantalla → [placa, x mm, y mm]
+function toSheet(pt) {
+  const n = result.sheets.length;
+  const i = Math.max(0, Math.min(n - 1, Math.floor((pt.y - view.oy0 + 30) / view.cell)));
+  const oy = view.oy0 + i * view.cell;
+  return [i, (pt.x - view.ox) / view.k, result.H - (pt.y - oy) / view.k];
+}
+// deja la pieza dentro de la placa y la pega a bordes cercanos
+function snapPos(i, key, x, y, w, h) {
+  const m = result.margin, g = result.gap, W = result.W, H = result.H, tol = 10 / view.k;
+  const xs = [m, W - m - w], ys = [m, H - m - h];
+  for (const o of result.sheets[i].placed) { if (o.key === key) continue; xs.push(o.x + o.w + g, o.x - g - w, o.x); ys.push(o.y + o.h + g, o.y - g - h, o.y); }
+  const near = (v, c) => { let best = v, d = tol; for (const t of c) if (Math.abs(t - v) < d) { d = Math.abs(t - v); best = t; } return best; };
+  x = near(x, xs); y = near(y, ys);
+  return [Math.max(m, Math.min(W - m - w, x)), Math.max(m, Math.min(H - m - h, y))];
+}
+function moveTo(key, i, x, y, rot) {
+  if (!manual) { manual = true; pins = {}; result.sheets.forEach((sh, j) => sh.placed.forEach(pl => { pins[pl.key] = { s: j, x: pl.x, y: pl.y, rot: pl.rot }; })); }
+  const [, pl] = findPl(key); if (!pl) return;
+  const w = rot ? pl.part.h : pl.part.w, h = rot ? pl.part.w : pl.part.h, g = result.gap;
+  if (x + w > result.W - result.margin + 1e-6 || y + h > result.H - result.margin + 1e-6) { flash('Girada no entra ahí.'); return; }
+  pins[key] = { s: i, x, y, rot };
+  let moved = 0;
+  // las que pisa se corren: buscan lugar desde esta placa en adelante
+  for (const [k2, p] of Object.entries(pins)) {
+    if (k2 === key || p.s !== i) continue;
+    const [, o] = findPl(k2); if (!o) continue;
+    if (x < p.x + o.w + g && p.x < x + w + g && y < p.y + o.h + g && p.y < y + h + g) { delete pins[k2]; pref[k2] = i; moved++; }
+  }
+  const before = result.sheets.length;
+  run(false);
+  const after = result.sheets.length;
+  flash(moved ? `${moved > 1 ? `Se corrieron ${moved} piezas` : "Se corrió 1 pieza"}${after > before ? ` y se agregó ${after - before === 1 ? 'una placa' : (after - before) + ' placas'}` : ''}.` : 'Pieza movida.');
+}
+let drag = null;
+$('svg').addEventListener('pointerdown', e => {
+  const g = e.target.closest('.pc'); if (!g || !view || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  const [i, pl] = findPl(g.dataset.key); if (!pl) return;
+  const p0 = svgPt(e), [, mx, my] = toSheet(p0);
+  drag = { g, key: pl.key, pl, i0: i, dx: mx - pl.x, dy: my - pl.y, p0, on: false, id: e.pointerId, touch: e.pointerType !== 'mouse', t: null };
+  if (drag.touch) drag.t = setTimeout(() => { if (drag) startDrag(); }, 350);  // en celular: mantener apretado
+  else e.preventDefault();
+});
+function startDrag() { drag.on = true; drag.g.classList.add('drag'); drag.g.parentNode.appendChild(drag.g); try { $('svg').setPointerCapture(drag.id); } catch (_) {} if (navigator.vibrate) navigator.vibrate(15); }
+window.addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const p = svgPt(e);
+  if (!drag.on) {
+    const d = Math.hypot(p.x - drag.p0.x, p.y - drag.p0.y);
+    if (drag.touch) { if (d > 8) { clearTimeout(drag.t); drag = null; } return; }  // era scroll
+    if (d < 4) return; startDrag();
+  }
+  e.preventDefault();
+  const st = $('stage'), r = st.getBoundingClientRect();
+  if (e.clientY < r.top + 40) st.scrollTop -= 14; else if (e.clientY > r.bottom - 40) st.scrollTop += 14;
+  const [i, mx, my] = toSheet(p), pl = drag.pl;
+  const [x, y] = snapPos(i, drag.key, mx - drag.dx, my - drag.dy, pl.w, pl.h);
+  drag.to = [i, x, y];
+  const tx = (x - pl.x) * view.k, ty = (i - drag.i0) * view.cell - (y - pl.y) * view.k;
+  drag.g.setAttribute('transform', `translate(${tx.toFixed(1)} ${ty.toFixed(1)})`);
+  const g = result.gap, hit = result.sheets[i].placed.some(o => o.key !== drag.key && x < o.x + o.w + g && o.x < x + pl.w + g && y < o.y + o.h + g && o.y < y + pl.h + g);
+  drag.g.classList.toggle('bad', hit);
+});
+document.addEventListener('touchmove', e => { if (drag && drag.on) e.preventDefault(); }, { passive: false });
+function endDrag(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  clearTimeout(drag.t);
+  const d = drag; drag = null;
+  if (!d.on) return;
+  d.g.classList.remove('drag', 'bad');
+  if (e.type === 'pointercancel' || !d.to) { drawSheet(); return; }
+  const [i, x, y] = d.to;
+  if (i === d.i0 && Math.abs(x - d.pl.x) < 0.01 && Math.abs(y - d.pl.y) < 0.01) { drawSheet(); return; }
+  moveTo(d.key, i, x, y, d.pl.rot);
+}
+window.addEventListener('pointerup', endDrag);
+window.addEventListener('pointercancel', endDrag);
+$('svg').addEventListener('contextmenu', e => { if (e.target.closest('.pc')) e.preventDefault(); });
+$('svg').addEventListener('dblclick', e => {
+  const g = e.target.closest('.pc'); if (!g) return;
+  const [i, pl] = findPl(g.dataset.key); if (!pl) return;
+  const [x, y] = [Math.min(pl.x, result.W - result.margin - pl.h), Math.min(pl.y, result.H - result.margin - pl.w)];
+  if (x < result.margin - 1e-6 || y < result.margin - 1e-6) { flash('Girada no entra en la placa.'); return; }
+  moveTo(pl.key, i, x, y, !pl.rot);
+});
 const ro = new ResizeObserver(() => result && drawSheet()); ro.observe($('stage'));
 
 function renderUsage(m, t) {
