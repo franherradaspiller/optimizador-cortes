@@ -74,6 +74,7 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .v3m{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:50;padding:12px}.v3m[hidden]{display:none}
 .v3box{background:var(--panel);color:var(--ink);border-radius:12px;width:min(820px,100%);max-height:100%;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.3)}
 .v3hd,.v3ft{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 14px;font-size:13px}.v3ft{color:var(--muted);flex-wrap:wrap}.v3ft .btn{margin-left:6px;min-width:38px}
+.v3rad{display:flex;align-items:center;gap:6px;color:var(--ink)}.v3rad input{width:70px;padding:4px 6px;min-height:0}
 .v3view{background:#fff;touch-action:none;cursor:grab;aspect-ratio:4/3;width:100%;max-height:70vh}.v3view svg{width:100%;height:100%;display:block}.v3view.drag{cursor:grabbing}
 .matout{display:flex;align-items:center;min-height:38px;font-size:14px;color:var(--ink)}
 .bar .sz{display:flex;gap:6px;align-items:end}
@@ -147,7 +148,7 @@ header p{margin:0;color:var(--muted);font-size:13px}
       <div class="v3box">
         <div class="v3hd"><b id="v3t"></b><button class="x" type="button" id="v3x" aria-label="Cerrar">✕</button></div>
         <div class="v3view" id="v3view"></div>
-        <div class="v3ft"><span>Arrastrá para girar · rueda o dos dedos para zoom</span><span><button class="btn" type="button" data-v3z="1.25">+</button><button class="btn" type="button" data-v3z="0.8">−</button><button class="btn" type="button" id="v3r">Vista inicial</button></span></div>
+        <div class="v3ft"><label class="v3rad">Radio interior <input id="v3rad" type="number" min="0" max="100" step="0.1" inputmode="decimal"> mm</label><span>Arrastrá para girar · clic derecho o Shift para mover · rueda o dos dedos para zoom</span><span><button class="btn" type="button" data-v3z="1.25">+</button><button class="btn" type="button" data-v3z="0.8">−</button><button class="btn" type="button" id="v3r">Vista inicial</button></span></div>
       </div>
     </div>
     <div class="note" id="sampleNote">Cargado con un ejemplo. Bórralo con la ✕ o sube los tuyos.</div>
@@ -561,51 +562,86 @@ const Engine = (() => {
     const L = Math.hypot(s[0], s[1]), ext = 2 / L;
     return t > 1e-6 && t < 1 - 1e-6 && u > -ext && u < 1 + ext ? t : null;
   };
-  function foldModel(part) {
+  function foldModel(part, opt) {
+    opt = opt || {};
     const loops = loopsOf(part.geo);
     let outer = loops.length ? loops.reduce((a, b) => Math.abs(polyArea(b)) > Math.abs(polyArea(a)) ? b : a) : [[0, 0], [part.w, 0], [part.w, part.h], [0, part.h]];
     const holes = loops.filter(l => l !== outer);
     const bends = part.geo.filter(o => o.kind === 'bend' && o.t === 'L').map(o => ({ x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2, down: o.down !== undefined ? !!o.down : /DOWN|ABAJO/i.test(o.layer || ''), angle: o.angle || 90, edge: o.edge || null, dist: o.dist, len: Math.hypot(o.x2 - o.x1, o.y2 - o.y1) }));
-    let faces = [outer];
-    for (const b of bends) {
-      const mid = [(b.x1 + b.x2) / 2, (b.y1 + b.y2) / 2], next = [];
+    // espesor y radio interior (por defecto radio = espesor)
+    const T = Math.max(0, opt.thick != null ? +opt.thick : (+part.thickness || 0));
+    const R = Math.max(0, opt.radius != null ? +opt.radius : (part.radius != null ? +part.radius : T));
+    const splitBy = (faces, ln) => {
+      const mid = [(ln.x1 + ln.x2) / 2, (ln.y1 + ln.y2) / 2], next = [];
       for (const f of faces) {
         if (!inPoly(mid, f)) { next.push(f); continue; }
-        for (const sg of [1, -1]) { const g = clipHalf(f, b, sg); if (g.length > 2 && Math.abs(polyArea(g)) > 1e-3) next.push(g); }
+        for (const sg of [1, -1]) { const g = clipHalf(f, ln, sg); if (g.length > 2 && Math.abs(polyArea(g)) > 1e-3) next.push(g); }
       }
-      faces = next;
-    }
+      return next;
+    };
+    // 1) cara base: la más grande cortando por las líneas de plegado
+    let faces = [outer];
+    for (const b of bends) faces = splitBy(faces, b);
     const base = faces.reduce((a, b) => Math.abs(polyArea(b)) > Math.abs(polyArea(a)) ? b : a);
     const bp = inPoly(polyCenter(base), base) ? polyCenter(base) : base[0].map((v, i) => (v + polyCenter(base)[i]) / 2);
-    const chainTo = pt => bends.map(b => ({ b, t: segHit(bp, pt, b) })).filter(h => h.t !== null).sort((a, c) => c.t - a.t);
-    const xf = (chain, p) => {
-      let v = [p[0], p[1], 0];
+    // 2) cada plegado: eje, normal que se aleja de la base, radio neutro y ancho de la zona curva
+    for (const b of bends) {
+      const L = Math.hypot(b.x2 - b.x1, b.y2 - b.y1); b.a = [(b.x2 - b.x1) / L, (b.y2 - b.y1) / L];
+      b.n = [-b.a[1], b.a[0]]; if (b.n[0] * (bp[0] - b.x1) + b.n[1] * (bp[1] - b.y1) > 0) b.n = [-b.n[0], -b.n[1]];
+      b.th = b.angle * Math.PI / 180; b.r = R + T / 2; b.w = b.th * b.r / 2; b.dir = b.down ? -1 : 1;
+      b.s = p => b.n[0] * (p[0] - b.x1) + b.n[1] * (p[1] - b.y1);
+      b.shift = off => ({ x1: b.x1 + b.n[0] * off, y1: b.y1 + b.n[1] * off, x2: b.x2 + b.n[0] * off, y2: b.y2 + b.n[1] * off });
+      const N = b.w > 1e-6 ? Math.max(3, Math.ceil(b.angle / 12)) : 0;
+      b.cuts = N ? Array.from({ length: N + 1 }, (_, i) => -b.w + 2 * b.w * i / N) : [0];
+    }
+    // 3) cortar la chapa en caras planas y tiras de la zona curva
+    faces = [outer];
+    for (const b of bends) for (const off of b.cuts) faces = splitBy(faces, b.shift(off));
+    const chainTo = pt => bends.map(b => ({ b, t: segHit(bp, pt, b.shift(-b.w - 1e-4)) })).filter(h => h.t !== null).sort((a, c) => c.t - a.t);
+    // punto del desarrollo (a altura h sobre la fibra neutra) → 3D
+    const xf = (chain, p, h) => {
+      let v = [p[0], p[1], h || 0];
       for (const { b } of chain) {
-        // eje del plegado; el lado lejano (el de p en plano) sube 90°
-        const ax = [b.x2 - b.x1, b.y2 - b.y1, 0], L = Math.hypot(ax[0], ax[1]); const a = [ax[0] / L, ax[1] / L, 0];
-        let n = [-a[1], a[0], 0];
-        const sBase = n[0] * (bp[0] - b.x1) + n[1] * (bp[1] - b.y1); if (sBase > 0) n = [-n[0], -n[1], 0];
-        const z = b.down ? -1 : 1;
-        const k = [n[1] * z, -n[0] * z, 0]; // n × (0,0,z)
-        const th = b.angle * Math.PI / 180, c = Math.cos(th), s = Math.sin(th);
-        const d = [v[0] - b.x1, v[1] - b.y1, v[2]];
-        const kd = k[0] * d[0] + k[1] * d[1] + k[2] * d[2];
-        const cr = [k[1] * d[2] - k[2] * d[1], k[2] * d[0] - k[0] * d[2], k[0] * d[1] - k[1] * d[0]];
-        v = [b.x1 + d[0] * c + cr[0] * s + k[0] * kd * (1 - c), b.y1 + d[1] * c + cr[1] * s + k[1] * kd * (1 - c), d[2] * c + cr[2] * s + k[2] * kd * (1 - c)];
+        const sp = b.s(p), Z = [0, 0, b.dir], r = b.r, B1 = [b.x1 - b.n[0] * b.w, b.y1 - b.n[1] * b.w, 0];
+        const d = [v[0] - B1[0], v[1] - B1[1], v[2]];
+        const av = d[0] * b.a[0] + d[1] * b.a[1], sv = d[0] * b.n[0] + d[1] * b.n[1], hz = d[2] * b.dir;
+        const n3 = [b.n[0], b.n[1], 0], A = [b.a[0], b.a[1], 0];
+        const add = (...terms) => terms.reduce((o, [k, vec]) => [o[0] + k * vec[0], o[1] + k * vec[1], o[2] + k * vec[2]], [B1[0], B1[1], 0]);
+        if (sp >= b.w - 1e-6) {
+          // después de la curva: movimiento rígido
+          const c = Math.cos(b.th), s = Math.sin(b.th);
+          const n2 = [n3[0] * c + Z[0] * s, n3[1] * c + Z[1] * s, n3[2] * c + Z[2] * s], Z2 = [-n3[0] * s + Z[0] * c, -n3[1] * s + Z[1] * c, -n3[2] * s + Z[2] * c];
+          v = add([av, A], [r * s, n3], [r * (1 - c), Z], [sv - 2 * b.w, n2], [hz, Z2]);
+        } else {
+          // dentro de la curva: se enrolla sobre el radio
+          const phi = Math.max(0, Math.min(2 * b.w, sv)) / (r || 1);
+          const rr = r - hz;
+          v = add([av, A], [r, Z], [rr * Math.sin(phi), n3], [-rr * Math.cos(phi), Z]);
+        }
       }
       return v;
     };
-    const F = faces.map(f => { const cp = inPoly(polyCenter(f), f) ? polyCenter(f) : f[0].map((v, i) => (v + f[Math.floor(f.length / 2)][i]) / 2); const ch = chainTo(cp);
+    const isCut = (p, q) => bends.some(b => b.cuts.some(off => Math.abs(b.s(p) - off) < 1e-3 && Math.abs(b.s(q) - off) < 1e-3));
+    const F = [];
+    const pieces = faces.map(f => {
+      const cp = inPoly(polyCenter(f), f) ? polyCenter(f) : f[0].map((v, i) => (v + f[Math.floor(f.length / 2)][i]) / 2);
+      const ch = chainTo(cp);
       // esquina entre dos plegados que se cruzan: en la chapa real va recortada, no se dibuja
-      const corner = ch.some((h1, i) => ch.some((h2, j) => j > i && Math.abs((h1.b.x2 - h1.b.x1) * (h2.b.y2 - h2.b.y1) - (h1.b.y2 - h1.b.y1) * (h2.b.x2 - h2.b.x1)) > 1e-6 * h1.b.len * h2.b.len));
-      return { pts: f.map(p => xf(ch, p)), flat: f, chain: ch, holes: [], corner }; }).filter(f => !f.corner);
-    for (const h of holes) {
-      const c = polyCenter(h); const f = F.find(ff => inPoly(c, ff.flat)) || F[0];
-      f.holes.push(h.map(p => xf(f.chain, p)));
+      const corner = ch.some((h1, i) => ch.some((h2, j) => j > i && Math.abs(h1.b.a[0] * h2.b.a[1] - h1.b.a[1] * h2.b.a[0]) > 1e-6));
+      return { f, ch, corner };
+    }).filter(o => !o.corner);
+    const hz = T > 0 ? [T / 2, -T / 2] : [0];
+    for (const { f, ch } of pieces) {
+      const mine = holes.filter(hl => inPoly(polyCenter(hl), f));
+      for (const h of hz) F.push({ pts: f.map(p => xf(ch, p, h)), holes: mine.map(hl => hl.map(p => xf(ch, p, h))), flat: f });
+      if (T > 0) for (let i = 0; i < f.length; i++) {
+        const p = f[i], q = f[(i + 1) % f.length]; if (isCut(p, q)) continue;
+        F.push({ pts: [xf(ch, p, hz[0]), xf(ch, q, hz[0]), xf(ch, q, hz[1]), xf(ch, p, hz[1])], holes: [], edge: true });
+      }
     }
     // orden sugerido: primero los plegados más alejados de la cara base
     const order = bends.map(b => { const m = [(b.x1 + b.x2) / 2, (b.y1 + b.y2) / 2]; return { b, d: Math.hypot(m[0] - bp[0], m[1] - bp[1]) }; }).sort((a, c) => c.d - a.d).map(o => o.b);
-    return { faces: F, bends, order };
+    return { faces: F, bends, order, thick: T, radius: R };
   }
   // dibuja el modelo en perspectiva dentro de una caja (x, y, w, h) en puntos
   function draw3D(ops, model, box) {
@@ -625,14 +661,16 @@ const Engine = (() => {
     // visor interactivo: escala fija (no salta al girar) y zoom
     const k = box.zoom ? Math.min(box.w, box.h) / (size * 1.25) * box.zoom : Math.min(box.w / Math.max(bx[1] - bx[0], 1e-6), box.h / Math.max(by[1] - by[0], 1e-6));
     const ox = box.zoom ? box.x + box.w / 2 : box.x + (box.w - (bx[1] - bx[0]) * k) / 2 - bx[0] * k, oy = box.zoom ? box.y + box.h / 2 : box.y + (box.h - (by[1] - by[0]) * k) / 2 - by[0] * k;
-    const T = p => [ox + p[0] * k, oy + p[1] * k];
+    const T = p => [ox + (box.px || 0) + p[0] * k, oy + (box.py || 0) + p[1] * k];
     const light = (() => { const l = [0.4, -0.5, 0.75], L = Math.hypot(...l); return l.map(v => v / L); })();
     proj.map(o => ({ ...o, depth: o.P.reduce((a, p) => a + p[2], 0) / o.P.length })).sort((a, b) => b.depth - a.depth).forEach(o => {
       const q = o.f.pts; let nrm = [0, 0, 0];
       for (let i = 0; i < q.length; i++) { const a = q[i], b = q[(i + 1) % q.length]; nrm[0] += (a[1] - b[1]) * (a[2] + b[2]); nrm[1] += (a[2] - b[2]) * (a[0] + b[0]); nrm[2] += (a[0] - b[0]) * (a[1] + b[1]); }
       const nl = Math.hypot(...nrm) || 1; const lam = Math.abs((nrm[0] * light[0] + nrm[1] * light[1] + nrm[2] * light[2]) / nl);
       const g = 0.62 + 0.3 * lam;
-      ops.push({ op: 'fpoly', pts: o.P.map(T), fill: [g * 0.93, g * 0.95, g], color: [0.25, 0.27, 0.3], width: 0.7 });
+      const fill = [g * 0.93, g * 0.95, g];
+      // con espesor: las tiras del radio no marcan costura; los cantos sí marcan el contorno
+      ops.push({ op: 'fpoly', pts: o.P.map(T), fill, color: model.thick > 0 && !o.f.edge ? fill : [0.25, 0.27, 0.3], width: model.thick > 0 && !o.f.edge ? 0.6 : 0.5 });
       for (const h of o.H) ops.push({ op: 'fpoly', pts: h.map(T), fill: [1, 1, 1], color: [0.25, 0.27, 0.3], width: 0.5 });
     });
   }
@@ -758,6 +796,7 @@ const Engine = (() => {
           const where = b.edge ? `a ${fmt(b.dist)} mm del borde ${b.edge}` : isH ? `a ${fmt(b.y1)} mm del borde inferior` : isV ? `a ${fmt(b.x1)} mm del borde izquierdo` : 'en diagonal';
           ops.push({ op: 'text', x: rx, y, s: `${i + 1}.  Plegar a ${fmt(b.angle)}° hacia ${b.down ? 'abajo' : 'arriba'}, ${where} (largo ${fmt(b.len)} mm)`, size: 8.5 }); y += 13;
         });
+        if (model.thick > 0) { ops.push({ op: 'text', x: rx, y, s: `Espesor ${fmt(model.thick)} mm · radio interior ${fmt(model.radius)} mm`, size: 8.5 }); y += 13; }
         y += 4;
         ops.push({ op: 'text', x: rx, y, s: 'Los plegados del DXF van a 90° hacia arriba salvo que se editen en la página. Confirmar con el plano.', size: 7.5, color: COLORS.muted });
       } else ops.push({ op: 'text', x: rx, y, s: 'Sin plegados: va plana.', size: 9, color: COLORS.muted });
@@ -1403,35 +1442,47 @@ function renderPages() {
 }
 
 // ---- visor 3D de la pieza plegada ----
-const v3 = { p: null, az: -35, el: 32, zoom: 1, model: null, pts: new Map() };
+const v3 = { p: null, az: -35, el: 32, zoom: 1, px: 0, py: 0, pan: false, model: null, pts: new Map() };
 function v3draw() {
-  const ops = []; Engine.draw3D(ops, v3.model, { x: 0, y: 0, w: 800, h: 600, az: v3.az, el: v3.el, zoom: v3.zoom });
+  const ops = []; Engine.draw3D(ops, v3.model, { x: 0, y: 0, w: 800, h: 600, az: v3.az, el: v3.el, zoom: v3.zoom, px: v3.px, py: v3.py });
   $('v3view').innerHTML = Engine.pageToSVG({ w: 800, h: 600, ops });
 }
 function v3open(p) {
   try { v3.model = Engine.foldModel(p); } catch (e) { flash('No pude armar el 3D de esta pieza.'); return; }
   if (!v3.model.faces.length) { flash('No pude armar el 3D de esta pieza.'); return; }
-  v3.p = p; v3.az = -35; v3.el = 32; v3.zoom = 1;
-  $('v3t').textContent = `${p.label} · ${p.bends ? p.bends + (p.bends > 1 ? ' plegados' : ' plegado') : 'sin plegados'}`;
+  v3.p = p; v3.az = -35; v3.el = 32; v3.zoom = 1; v3.px = v3.py = 0;
+  v3title(); $('v3rad').value = +v3.model.radius.toFixed(2);
   $('v3m').hidden = false; v3draw(); $('v3x').focus();
 }
+function v3title() { const p = v3.p; $('v3t').textContent = `${p.label} · ${p.bends ? p.bends + (p.bends > 1 ? ' plegados' : ' plegado') : 'sin plegados'}${v3.model.thick > 0 ? ` · espesor ${numT(v3.model.thick)} mm, radio ${numT(v3.model.radius)} mm` : ' · sin espesor (elegí el material)'}`; }
+// radio interior del plegado: por defecto igual al espesor
+$('v3rad').addEventListener('change', () => {
+  const r = parseFloat($('v3rad').value); if (!(r >= 0 && r <= 100) || !v3.p) return;
+  v3.p.radius = r; v3.model = Engine.foldModel(v3.p); v3title(); v3draw(); run(false);
+});
 const v3close = () => { $('v3m').hidden = true; v3.p = null; };
 $('files').addEventListener('click', e => { const b = e.target.closest('[data-v3]'); if (b) v3open(parts.find(p => p.id == b.dataset.v3)); });
 $('v3x').addEventListener('click', v3close);
 $('v3m').addEventListener('click', e => { if (e.target === $('v3m')) v3close(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('v3m').hidden) v3close(); });
-$('v3r').addEventListener('click', () => { v3.az = -35; v3.el = 32; v3.zoom = 1; v3draw(); });
-document.querySelectorAll('[data-v3z]').forEach(b => b.addEventListener('click', () => { v3.zoom = Math.max(0.3, Math.min(6, v3.zoom * +b.dataset.v3z)); v3draw(); }));
+$('v3r').addEventListener('click', () => { v3.az = -35; v3.el = 32; v3.zoom = 1; v3.px = v3.py = 0; v3draw(); });
+document.querySelectorAll('[data-v3z]').forEach(b => b.addEventListener('click', () => { const z = Math.max(0.3, Math.min(12, v3.zoom * +b.dataset.v3z)); v3.px *= z / v3.zoom; v3.py *= z / v3.zoom; v3.zoom = z; v3draw(); }));
 const v3el = $('v3view');
-v3el.addEventListener('pointerdown', e => { v3el.setPointerCapture(e.pointerId); v3.pts.set(e.pointerId, [e.clientX, e.clientY]); v3el.classList.add('drag'); });
+v3el.addEventListener('contextmenu', e => e.preventDefault());
+v3el.addEventListener('pointerdown', e => { v3.pan = e.button === 2 || e.shiftKey; v3el.setPointerCapture(e.pointerId); v3.pts.set(e.pointerId, [e.clientX, e.clientY]); v3el.classList.add('drag'); });
 v3el.addEventListener('pointermove', e => {
   if (!v3.pts.has(e.pointerId)) return;
   const prev = v3.pts.get(e.pointerId), cur = [e.clientX, e.clientY];
+  const u = 800 / (v3el.clientWidth || 800);  // px de pantalla → unidades del dibujo
   if (v3.pts.size >= 2) {
+    // dos dedos: pellizcar = zoom, mover = desplazar
     const [a, b] = [...v3.pts.values()], d0 = Math.hypot(a[0] - b[0], a[1] - b[1]);
     v3.pts.set(e.pointerId, cur);
     const [c, d] = [...v3.pts.values()], d1 = Math.hypot(c[0] - d[0], c[1] - d[1]);
-    if (d0 > 0) v3.zoom = Math.max(0.3, Math.min(6, v3.zoom * d1 / d0));
+    if (d0 > 0) v3.zoom = Math.max(0.3, Math.min(12, v3.zoom * d1 / d0));
+    v3.px += (cur[0] - prev[0]) * u / 2; v3.py += (cur[1] - prev[1]) * u / 2;
+  } else if (v3.pan) {
+    v3.pts.set(e.pointerId, cur); v3.px += (cur[0] - prev[0]) * u; v3.py += (cur[1] - prev[1]) * u;
   } else {
     v3.pts.set(e.pointerId, cur);
     v3.az += (cur[0] - prev[0]) * 0.5; v3.el = Math.max(-89, Math.min(89, v3.el + (cur[1] - prev[1]) * 0.5));
@@ -1439,7 +1490,13 @@ v3el.addEventListener('pointermove', e => {
   v3draw();
 });
 ['pointerup', 'pointercancel'].forEach(ev => v3el.addEventListener(ev, e => { v3.pts.delete(e.pointerId); if (!v3.pts.size) v3el.classList.remove('drag'); }));
-v3el.addEventListener('wheel', e => { e.preventDefault(); v3.zoom = Math.max(0.3, Math.min(6, v3.zoom * (e.deltaY < 0 ? 1.1 : 0.9))); v3draw(); }, { passive: false });
+v3el.addEventListener('wheel', e => {
+  e.preventDefault();
+  // zoom hacia donde apunta el mouse
+  const r = v3el.getBoundingClientRect(), u = 800 / r.width, mx = (e.clientX - r.left) * u - 400, my = (e.clientY - r.top) * u - 300;
+  const z = Math.max(0.3, Math.min(12, v3.zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15))), f = z / v3.zoom;
+  v3.px = mx - (mx - v3.px) * f; v3.py = my - (my - v3.py) * f; v3.zoom = z; v3draw();
+}, { passive: false });
 
 // ---- descargas ----
 let dl = null;
