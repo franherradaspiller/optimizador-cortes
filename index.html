@@ -633,7 +633,13 @@ const Engine = (() => {
     const hz = T > 0 ? [T / 2, -T / 2] : [0];
     for (const { f, ch } of pieces) {
       const mine = holes.filter(hl => inPoly(polyCenter(hl), f));
-      for (const h of hz) F.push({ pts: f.map(p => xf(ch, p, h)), holes: mine.map(hl => hl.map(p => xf(ch, p, h))), flat: f });
+      const pair = hz.map(h => ({ pts: f.map(p => xf(ch, p, h)), holes: mine.map(hl => hl.map(p => xf(ch, p, h))), flat: f }));
+      F.push(...pair);
+      // paredes de los agujeros: se dibujan justo antes de la cara más cercana, así se ven solo por el agujero
+      if (T > 0) for (const hl of mine) for (let i = 0; i < hl.length; i++) {
+        const p = hl[i], q = hl[(i + 1) % hl.length];
+        F.push({ pts: [xf(ch, p, hz[0]), xf(ch, q, hz[0]), xf(ch, q, hz[1]), xf(ch, p, hz[1])], holes: [], edge: true, hole: true, pair });
+      }
       if (T > 0) for (let i = 0; i < f.length; i++) {
         const p = f[i], q = f[(i + 1) % f.length]; if (isCut(p, q)) continue;
         F.push({ pts: [xf(ch, p, hz[0]), xf(ch, q, hz[0]), xf(ch, q, hz[1]), xf(ch, p, hz[1])], holes: [], edge: true });
@@ -663,15 +669,22 @@ const Engine = (() => {
     const ox = box.zoom ? box.x + box.w / 2 : box.x + (box.w - (bx[1] - bx[0]) * k) / 2 - bx[0] * k, oy = box.zoom ? box.y + box.h / 2 : box.y + (box.h - (by[1] - by[0]) * k) / 2 - by[0] * k;
     const T = p => [ox + (box.px || 0) + p[0] * k, oy + (box.py || 0) + p[1] * k];
     const light = (() => { const l = [0.4, -0.5, 0.75], L = Math.hypot(...l); return l.map(v => v / L); })();
-    proj.map(o => ({ ...o, depth: o.P.reduce((a, p) => a + p[2], 0) / o.P.length })).sort((a, b) => b.depth - a.depth).forEach(o => {
+    const dep = new Map(proj.map(o => [o.f, o.P.reduce((a, p) => a + p[2], 0) / o.P.length]));
+    proj.map(o => ({ ...o, depth: o.f.pair ? Math.min(...o.f.pair.map(x => dep.get(x))) + 1e-9 * size : dep.get(o.f) })).sort((a, b) => b.depth - a.depth).forEach(o => {
       const q = o.f.pts; let nrm = [0, 0, 0];
       for (let i = 0; i < q.length; i++) { const a = q[i], b = q[(i + 1) % q.length]; nrm[0] += (a[1] - b[1]) * (a[2] + b[2]); nrm[1] += (a[2] - b[2]) * (a[0] + b[0]); nrm[2] += (a[0] - b[0]) * (a[1] + b[1]); }
       const nl = Math.hypot(...nrm) || 1; const lam = Math.abs((nrm[0] * light[0] + nrm[1] * light[1] + nrm[2] * light[2]) / nl);
       const g = 0.62 + 0.3 * lam;
       const fill = [g * 0.93, g * 0.95, g];
       // con espesor: las tiras del radio no marcan costura; los cantos sí marcan el contorno
-      ops.push({ op: 'fpoly', pts: o.P.map(T), fill, color: model.thick > 0 && !o.f.edge ? fill : [0.25, 0.27, 0.3], width: model.thick > 0 && !o.f.edge ? 0.6 : 0.5 });
-      for (const h of o.H) ops.push({ op: 'fpoly', pts: h.map(T), fill: [1, 1, 1], color: [0.25, 0.27, 0.3], width: 0.5 });
+      if (model.thick > 0) {
+        // agujeros pasantes: la cara lleva el hueco recortado (se ve a través) y el borde marcado
+        ops.push({ op: 'fpoly', pts: o.P.map(T), holes: o.H.map(h => h.map(T)), fill, color: o.f.edge ? [0.25, 0.27, 0.3] : fill, width: o.f.edge ? (o.f.hole ? 0.3 : 0.5) : 0.6 });
+        for (const h of o.H) ops.push({ op: 'poly', pts: [...h, h[0]].map(T), color: [0.25, 0.27, 0.3], width: 0.4 });
+      } else {
+        ops.push({ op: 'fpoly', pts: o.P.map(T), fill, color: [0.25, 0.27, 0.3], width: 0.5 });
+        for (const h of o.H) ops.push({ op: 'fpoly', pts: h.map(T), fill: [1, 1, 1], color: [0.25, 0.27, 0.3], width: 0.5 });
+      }
     });
   }
 
@@ -852,8 +865,9 @@ const Engine = (() => {
           c.push(rgb(o.color || [0, 0, 0], true), `${n(o.width || 0.5)} w`, o.dash ? `[${o.dash.join(' ')}] 0 d` : '[] 0 d');
           c.push(pts.map((p, i) => `${n(p[0])} ${n(H - p[1])} ${i ? 'l' : 'm'}`).join(' ') + ' S');
         } else if (o.op === 'fpoly') {
-          const path = o.pts.map((p, i) => `${n(p[0])} ${n(H - p[1])} ${i ? 'l' : 'm'}`).join(' ') + ' h';
-          c.push(rgb(o.fill || [1, 1, 1], false), rgb(o.color || [0, 0, 0], true), `${n(o.width || 0.5)} w [] 0 d`, path + (o.color === null ? ' f' : ' B'));
+          const sub = P => P.map((p, i) => `${n(p[0])} ${n(H - p[1])} ${i ? 'l' : 'm'}`).join(' ') + ' h';
+          const path = [o.pts, ...(o.holes || [])].map(sub).join(' '), eo = o.holes && o.holes.length ? '*' : '';
+          c.push(rgb(o.fill || [1, 1, 1], false), rgb(o.color || [0, 0, 0], true), `${n(o.width || 0.5)} w [] 0 d`, path + (o.color === null ? ' f' : ' B') + eo);
         } else if (o.op === 'rect') {
           if (o.fill) c.push(rgb(o.fill, false), `${n(o.x)} ${n(H - o.y - o.h)} ${n(o.w)} ${n(o.h)} re f`);
           if (o.stroke) c.push(rgb(o.stroke, true), `${n(o.width || 0.5)} w [] 0 d`, `${n(o.x)} ${n(H - o.y - o.h)} ${n(o.w)} ${n(o.h)} re S`);
@@ -904,6 +918,7 @@ const Engine = (() => {
       const dash = o.dash ? ` stroke-dasharray="${o.dash.join(' ')}"` : '';
       if (o.op === 'line') parts.push(`<line x1="${o.x1}" y1="${o.y1}" x2="${o.x2}" y2="${o.y2}" stroke="${col(o.color || [0, 0, 0])}" stroke-width="${o.width || 0.5}"${dash}/>`);
       else if (o.op === 'poly') parts.push(`<polyline fill="none" points="${o.pts.map(p => p.join(',')).join(' ')}" stroke="${col(o.color || [0, 0, 0])}" stroke-width="${o.width || 0.5}"${dash}/>`);
+      else if (o.op === 'fpoly' && o.holes && o.holes.length) parts.push(`<path fill-rule="evenodd" d="${[o.pts, ...o.holes].map(P => 'M' + P.map(p => p.map(v => +v.toFixed(2)).join(' ')).join('L') + 'Z').join('')}" fill="${col(o.fill || [1, 1, 1])}" stroke="${col(o.color || [0, 0, 0])}" stroke-width="${o.width || 0.5}" stroke-linejoin="round"/>`);
       else if (o.op === 'fpoly') parts.push(`<polygon points="${o.pts.map(p => p.map(v => +v.toFixed(2)).join(',')).join(' ')}" fill="${col(o.fill || [1, 1, 1])}" stroke="${col(o.color || [0, 0, 0])}" stroke-width="${o.width || 0.5}" stroke-linejoin="round"/>`);
       else if (o.op === 'rect') parts.push(`<rect x="${o.x}" y="${o.y}" width="${o.w}" height="${o.h}" fill="${o.fill ? col(o.fill) : 'none'}" stroke="${o.stroke ? col(o.stroke) : 'none'}" stroke-width="${o.width || 0.5}"/>`);
       else if (o.op === 'text') parts.push(`<text x="${o.x}" y="${o.y}" font-family="Helvetica,Arial,sans-serif" font-size="${o.size}"${o.bold ? ' font-weight="bold"' : ''} fill="${col(o.color || [0.1, 0.1, 0.1])}" text-anchor="${o.align === 'center' ? 'middle' : o.align === 'right' ? 'end' : 'start'}">${esc(o.s)}</text>`);
