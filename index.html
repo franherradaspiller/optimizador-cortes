@@ -70,6 +70,11 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .files select.pm.warn{border-color:var(--laser);color:var(--laser)}
 .files .pt{display:inline-flex;gap:4px;align-items:center;margin-right:4px}.files .pt[hidden]{display:none}
 .files .pt input{width:70px;font-size:12px;padding:2px 4px;height:24px;min-height:0}.files .pt .btn{padding:2px 8px;font-size:12px;min-height:0;height:24px}
+.files .v3{border:0;background:none;color:var(--laser);font-weight:600;font-size:12.5px;cursor:pointer;padding:4px 0 0;display:block}
+.v3m{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:50;padding:12px}.v3m[hidden]{display:none}
+.v3box{background:var(--panel);color:var(--ink);border-radius:12px;width:min(820px,100%);max-height:100%;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.3)}
+.v3hd,.v3ft{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 14px;font-size:13px}.v3ft{color:var(--muted);flex-wrap:wrap}.v3ft .btn{margin-left:6px;min-width:38px}
+.v3view{background:#fff;touch-action:none;cursor:grab;aspect-ratio:4/3;width:100%;max-height:70vh}.v3view svg{width:100%;height:100%;display:block}.v3view.drag{cursor:grabbing}
 .matout{display:flex;align-items:center;min-height:38px;font-size:14px;color:var(--ink)}
 .bar .sz{display:flex;gap:6px;align-items:end}
 .bar .sz input{width:84px;font-size:15px;min-height:38px;background:var(--panel)}
@@ -138,6 +143,13 @@ header p{margin:0;color:var(--muted);font-size:13px}
       </form>
     </details>
     <ul class="files" id="files"></ul>
+    <div class="v3m" id="v3m" hidden role="dialog" aria-modal="true" aria-labelledby="v3t">
+      <div class="v3box">
+        <div class="v3hd"><b id="v3t"></b><button class="x" type="button" id="v3x" aria-label="Cerrar">✕</button></div>
+        <div class="v3view" id="v3view"></div>
+        <div class="v3ft"><span>Arrastrá para girar · rueda o dos dedos para zoom</span><span><button class="btn" type="button" data-v3z="1.25">+</button><button class="btn" type="button" data-v3z="0.8">−</button><button class="btn" type="button" id="v3r">Vista inicial</button></span></div>
+      </div>
+    </div>
     <div class="note" id="sampleNote">Cargado con un ejemplo. Bórralo con la ✕ o sube los tuyos.</div>
   </section>
 
@@ -600,7 +612,7 @@ const Engine = (() => {
     const all = model.faces.flatMap(f => f.pts); if (!all.length) return;
     const mn = [0, 1, 2].map(i => Math.min(...all.map(p => p[i]))), mx = [0, 1, 2].map(i => Math.max(...all.map(p => p[i])));
     const ctr = mn.map((v, i) => (v + mx[i]) / 2), size = Math.max(...mx.map((v, i) => v - mn[i]), 1);
-    const az = -35 * Math.PI / 180, el = 32 * Math.PI / 180, dist = size * 3.2;
+    const az = (box.az != null ? box.az : -35) * Math.PI / 180, el = (box.el != null ? box.el : 32) * Math.PI / 180, dist = size * 3.2;
     const cam = p => {
       const x = p[0] - ctr[0], y = p[1] - ctr[1], z = p[2] - ctr[2];
       const x1 = x * Math.cos(az) - y * Math.sin(az), y1 = x * Math.sin(az) + y * Math.cos(az);
@@ -610,8 +622,9 @@ const Engine = (() => {
     const proj = model.faces.map(f => ({ f, P: f.pts.map(cam), H: f.holes.map(h => h.map(cam)) }));
     const pts2 = proj.flatMap(o => o.P);
     const bx = [Math.min(...pts2.map(p => p[0])), Math.max(...pts2.map(p => p[0]))], by = [Math.min(...pts2.map(p => p[1])), Math.max(...pts2.map(p => p[1]))];
-    const k = Math.min(box.w / Math.max(bx[1] - bx[0], 1e-6), box.h / Math.max(by[1] - by[0], 1e-6));
-    const ox = box.x + (box.w - (bx[1] - bx[0]) * k) / 2 - bx[0] * k, oy = box.y + (box.h - (by[1] - by[0]) * k) / 2 - by[0] * k;
+    // visor interactivo: escala fija (no salta al girar) y zoom
+    const k = box.zoom ? Math.min(box.w, box.h) / (size * 1.25) * box.zoom : Math.min(box.w / Math.max(bx[1] - bx[0], 1e-6), box.h / Math.max(by[1] - by[0], 1e-6));
+    const ox = box.zoom ? box.x + box.w / 2 : box.x + (box.w - (bx[1] - bx[0]) * k) / 2 - bx[0] * k, oy = box.zoom ? box.y + box.h / 2 : box.y + (box.h - (by[1] - by[0]) * k) / 2 - by[0] * k;
     const T = p => [ox + p[0] * k, oy + p[1] * k];
     const light = (() => { const l = [0.4, -0.5, 0.75], L = Math.hypot(...l); return l.map(v => v / L); })();
     proj.map(o => ({ ...o, depth: o.P.reduce((a, p) => a + p[2], 0) / o.P.length })).sort((a, b) => b.depth - a.depth).forEach(o => {
@@ -947,7 +960,7 @@ const Engine = (() => {
     return { id, file: label, name: label, label, qty, material, thickness, client: null, custom: true, geo, w, h, area: w * h, bends: 0, bendLines: [] };
   }
 
-  return { bendList, editBend, addBend, removeBend, parseMat, foldModel, makeRect, toZip, parseDXF, parseName, makePart, nest, sheetGeometry, toDXF, buildDocument, toPDF, pageToSVG, bbox };
+  return { draw3D, bendList, editBend, addBend, removeBend, parseMat, foldModel, makeRect, toZip, parseDXF, parseName, makePart, nest, sheetGeometry, toDXF, buildDocument, toPDF, pageToSVG, bbox };
 })();
 
 
@@ -1029,7 +1042,7 @@ function renderFiles() {
     const matSel = `<select class="pm${p.material ? '' : ' warn'}" aria-label="Material y espesor de ${esc(p.label)}">${p.material ? '' : '<option value="" selected>Sin material</option>'}${matOpts.map(o => `<option value="${esc(matKey(o.m, o.t))}"${o === cur ? ' selected' : ''}>${esc(o.m)} ${numT(o.t)} mm</option>`).join('')}<option value="otro">Otro espesor…</option></select>`;
     const own = `<span class="pt" hidden><input type="number" min="0.1" max="50" step="0.01" inputmode="decimal" placeholder="mm" aria-label="Espesor en mm"><button class="btn" type="button">OK</button></span>`;
     const tags = [matSel + own,
-      p.bends ? `<span class="tag">${p.bends} plegado${p.bends > 1 ? 's' : ''}</span>` : '', p.custom ? '<span class="tag">a medida</span>' : ''].join('');
+      p.bends ? `<span class="tag">${p.bends} plegado${p.bends > 1 ? 's' : ''}</span>` : '', p.custom ? '<span class="tag">a medida</span>' : ''].join('') + `<button class="v3" type="button" data-v3="${p.id}">Ver en 3D</button>`;
     return `<li class="${on ? '' : 'off'}" data-id="${p.id}">
       <div class="nm" title="${esc(p.file)}">${esc(p.label)}</div>
       <div class="qty"><input type="number" min="0" value="${p.qty}" aria-label="Cantidad de ${esc(p.label)}"><button class="x" aria-label="Quitar ${esc(p.label)}">✕</button></div>
@@ -1388,6 +1401,45 @@ function renderPages() {
   $('dlDxf').textContent = n > 1 ? `Descargar los ${n} DXF (uno por placa)` : 'Descargar DXF del nesting';
   $('dxfs').innerHTML = n > 1 ? result.sheets.map((s, i) => `<button class="btn" type="button" data-s="${i}">Placa ${i + 1}${nGroups > 1 ? ' · ' + esc(groupLabel(s.g)) : ''}.dxf</button>`).join('') : '';
 }
+
+// ---- visor 3D de la pieza plegada ----
+const v3 = { p: null, az: -35, el: 32, zoom: 1, model: null, pts: new Map() };
+function v3draw() {
+  const ops = []; Engine.draw3D(ops, v3.model, { x: 0, y: 0, w: 800, h: 600, az: v3.az, el: v3.el, zoom: v3.zoom });
+  $('v3view').innerHTML = Engine.pageToSVG({ w: 800, h: 600, ops });
+}
+function v3open(p) {
+  try { v3.model = Engine.foldModel(p); } catch (e) { flash('No pude armar el 3D de esta pieza.'); return; }
+  if (!v3.model.faces.length) { flash('No pude armar el 3D de esta pieza.'); return; }
+  v3.p = p; v3.az = -35; v3.el = 32; v3.zoom = 1;
+  $('v3t').textContent = `${p.label} · ${p.bends ? p.bends + (p.bends > 1 ? ' plegados' : ' plegado') : 'sin plegados'}`;
+  $('v3m').hidden = false; v3draw(); $('v3x').focus();
+}
+const v3close = () => { $('v3m').hidden = true; v3.p = null; };
+$('files').addEventListener('click', e => { const b = e.target.closest('[data-v3]'); if (b) v3open(parts.find(p => p.id == b.dataset.v3)); });
+$('v3x').addEventListener('click', v3close);
+$('v3m').addEventListener('click', e => { if (e.target === $('v3m')) v3close(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('v3m').hidden) v3close(); });
+$('v3r').addEventListener('click', () => { v3.az = -35; v3.el = 32; v3.zoom = 1; v3draw(); });
+document.querySelectorAll('[data-v3z]').forEach(b => b.addEventListener('click', () => { v3.zoom = Math.max(0.3, Math.min(6, v3.zoom * +b.dataset.v3z)); v3draw(); }));
+const v3el = $('v3view');
+v3el.addEventListener('pointerdown', e => { v3el.setPointerCapture(e.pointerId); v3.pts.set(e.pointerId, [e.clientX, e.clientY]); v3el.classList.add('drag'); });
+v3el.addEventListener('pointermove', e => {
+  if (!v3.pts.has(e.pointerId)) return;
+  const prev = v3.pts.get(e.pointerId), cur = [e.clientX, e.clientY];
+  if (v3.pts.size >= 2) {
+    const [a, b] = [...v3.pts.values()], d0 = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    v3.pts.set(e.pointerId, cur);
+    const [c, d] = [...v3.pts.values()], d1 = Math.hypot(c[0] - d[0], c[1] - d[1]);
+    if (d0 > 0) v3.zoom = Math.max(0.3, Math.min(6, v3.zoom * d1 / d0));
+  } else {
+    v3.pts.set(e.pointerId, cur);
+    v3.az += (cur[0] - prev[0]) * 0.5; v3.el = Math.max(-89, Math.min(89, v3.el + (cur[1] - prev[1]) * 0.5));
+  }
+  v3draw();
+});
+['pointerup', 'pointercancel'].forEach(ev => v3el.addEventListener(ev, e => { v3.pts.delete(e.pointerId); if (!v3.pts.size) v3el.classList.remove('drag'); }));
+v3el.addEventListener('wheel', e => { e.preventDefault(); v3.zoom = Math.max(0.3, Math.min(6, v3.zoom * (e.deltaY < 0 ? 1.1 : 0.9))); v3draw(); }, { passive: false });
 
 // ---- descargas ----
 let dl = null;
