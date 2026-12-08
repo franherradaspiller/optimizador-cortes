@@ -56,6 +56,9 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .note{font-size:13px;color:var(--muted);padding:0 14px 12px}
 .orders .ordbody{padding:0 12px 12px;display:flex;flex-direction:column;gap:8px}
 .orders .hint{margin:0;font-size:12px;color:var(--muted);line-height:1.4}
+.orders form.ordsearch{display:flex;gap:6px;padding:0;grid-template-columns:none}
+.ordsearch input{flex:1;min-width:0}
+.ordsearch .btn{min-height:38px;padding:0 12px;font-size:13px}
 .orders input[type=search]{font:inherit;font-size:15px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
 .ordlist{list-style:none;margin:0;padding:0;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:6px}
 .ordlist li{display:flex;gap:8px;align-items:flex-start;padding:7px 8px;border-bottom:1px solid var(--line);font-size:13px;line-height:1.3}
@@ -123,7 +126,8 @@ header p{margin:0;color:var(--muted);font-size:13px}
     <details class="custom orders" id="ordersBox" open>
       <summary>Pedidos de 01_CORTES DEL DIA</summary>
       <div class="ordbody">
-        <p class="hint" id="ordHint">Elegí la carpeta 01_CORTES DEL DIA (OneDrive de Prymax) y marcá los pedidos: sus DXF se suman al nesting.</p>
+        <form class="ordsearch" id="ordSearch"><input type="search" id="ordQ" placeholder="N° o nombre de pedido (ej. 928)" aria-label="Número o nombre de pedido" autocomplete="off"><button class="btn main" type="submit">Traer DXF</button></form>
+        <p class="hint" id="ordHint">Escribí el pedido y trae todos sus DXF de 01_CORTES DEL DIA (OneDrive de Prymax). La primera vez te pide elegir esa carpeta.</p>
         <button class="btn" id="ordPick" type="button">Elegir carpeta</button>
         <input type="file" id="ordInput" webkitdirectory directory multiple hidden>
         <input type="search" id="ordFilter" placeholder="Buscar pedido o cliente" hidden aria-label="Buscar pedido o cliente">
@@ -1089,12 +1093,13 @@ function setOrders(list, root) {
   $('ordPick').textContent = 'Elegir otra carpeta';
   $('ordFilter').hidden = $('ordList').hidden = $('ordLoad').hidden = !orders.length;
   renderOrders();
+  if (pendingQ && orders.length) { const q = pendingQ; pendingQ = ''; findAndLoad(q); }
 }
 function renderOrders() {
   const f = $('ordFilter').value.trim().toLowerCase();
   const loaded = new Set(parts.map(p => p.src).filter(Boolean));
   $('ordList').innerHTML = orders.map((o, i) => {
-    if (f && !o.name.toLowerCase().includes(f)) return '';
+    if (f && !o.name.toLowerCase().includes(f) && !ordMatch(o.name, f)) return '';
     const done = o.files.every(x => loaded.has(o.name + '/' + x.sub + x.name));
     return `<li><label><input type="checkbox" data-i="${i}"${done ? ' disabled checked' : ''}><span>${esc(o.name)}<small>${o.files.length} DXF${done ? ' · ya cargado' : ''}</small></span></label></li>`;
   }).join('') || '<li>No hay pedidos con ese nombre.</li>';
@@ -1151,8 +1156,8 @@ $('ordInput').addEventListener('change', e => {
   setOrders([...map.values()], root);
   e.target.value = '';
 });
-$('ordLoad').addEventListener('click', async () => {
-  const pick = [...$('ordList').querySelectorAll('input:checked:not(:disabled)')].map(x => orders[+x.dataset.i]);
+$('ordLoad').addEventListener('click', () => loadOrders([...$('ordList').querySelectorAll('input:checked:not(:disabled)')].map(x => orders[+x.dataset.i])));
+async function loadOrders(pick) {
   if (!pick.length) return;
   if (isSample) { parts = []; isSample = false; chosenMat = null; }
   const loaded = new Set(parts.map(p => p.src).filter(Boolean));
@@ -1168,7 +1173,33 @@ $('ordLoad').addEventListener('click', async () => {
   if (fresh.length && chosenMat && chosenMat !== 'all' && !fresh.some(included)) chosenMat = null;
   flash(`Cargados ${n} DXF de ${pick.length} pedido${pick.length > 1 ? 's' : ''}${bad ? ` (${bad} no se pudieron leer)` : ''}.`);
   run(); renderOrders();
+}
+// buscar por número o nombre: "928", "S00928", "tordi"
+const ordMatch = (name, q) => {
+  q = q.trim().toLowerCase(); if (!q) return false;
+  const n = name.toLowerCase();
+  if (/^s?0*\d+$/.test(q)) { const d = q.replace(/^s?0*/, ''); return new RegExp('\\bs0*' + d + '\\b').test(n); }
+  return q.split(/\s+/).every(w => n.includes(w));
+};
+async function ensureOrders() {
+  if (orders.length) return true;
+  if (savedDir) { try { if ((await savedDir.requestPermission({ mode: 'read' })) === 'granted') { await scanHandle(savedDir); return orders.length > 0; } } catch (e) {} }
+  return false;
+}
+let pendingQ = '';
+$('ordSearch').addEventListener('submit', async e => {
+  e.preventDefault();
+  const q = $('ordQ').value; if (!q.trim()) return;
+  if (!(await ensureOrders())) { pendingQ = q; flash('Elegí una vez la carpeta 01_CORTES DEL DIA y busco el pedido.'); $('ordPick').click(); return; }
+  findAndLoad(q);
 });
+function findAndLoad(q) {
+  const hits = orders.filter(o => ordMatch(o.name, q));
+  if (!hits.length) { flash(`No encontré un pedido con "${q.trim()}" en ${savedDir ? savedDir.name : 'la carpeta'}.`); return; }
+  if (hits.length === 1) { loadOrders(hits); $('ordQ').value = ''; return; }
+  $('ordFilter').value = q.trim(); renderOrders();
+  flash(`Hay ${hits.length} pedidos con "${q.trim()}". Marcá cuáles y apretá Cargar.`);
+}
 
 // ---- nesting ----
 ['sheet', 'sheetW', 'sheetH', 'gap', 'margin', 'rot'].forEach(id => $(id).addEventListener('change', () => { resetManual(); run(false); }));
