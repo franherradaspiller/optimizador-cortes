@@ -59,6 +59,12 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .orders form.ordsearch{display:flex;gap:6px;padding:0;grid-template-columns:none}
 .ordsearch input{flex:1;min-width:0}
 .ordsearch .btn{min-height:38px;padding:0 12px;font-size:13px}
+.sheetbox{border:1px solid var(--line);border-radius:6px;padding:8px;font-size:12.5px;line-height:1.35}
+.sheetbox b{display:block;font-size:13px;margin-bottom:4px}
+.sheetbox ul{margin:0;padding-left:16px}
+.sheetbox li{margin:2px 0}
+.sheetbox .st{color:var(--muted)}
+.sheetbox .no{color:var(--laser)}
 .orders input[type=search]{font:inherit;font-size:15px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
 .ordlist{list-style:none;margin:0;padding:0;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:6px}
 .ordlist li{display:flex;gap:8px;align-items:flex-start;padding:7px 8px;border-bottom:1px solid var(--line);font-size:13px;line-height:1.3}
@@ -126,7 +132,8 @@ header p{margin:0;color:var(--muted);font-size:13px}
     <details class="custom orders" id="ordersBox" open>
       <summary>Pedidos de 01_CORTES DEL DIA</summary>
       <div class="ordbody">
-        <form class="ordsearch" id="ordSearch"><input type="search" id="ordQ" placeholder="N° o nombre de pedido (ej. 928)" aria-label="Número o nombre de pedido" autocomplete="off"><button class="btn main" type="submit">Traer DXF</button></form>
+        <form class="ordsearch" id="ordSearch"><input type="search" id="ordQ" list="ordDl" placeholder="N° o nombre de pedido (ej. 928)" aria-label="Número o nombre de pedido" autocomplete="off"><datalist id="ordDl"></datalist><button class="btn main" type="submit">Traer DXF</button></form>
+        <div class="sheetbox" id="sheetBox" hidden></div>
         <p class="hint" id="ordHint">Escribí el pedido y trae todos sus DXF de 01_CORTES DEL DIA (OneDrive de Prymax). La primera vez te pide elegir esa carpeta.</p>
         <button class="btn" id="ordPick" type="button">Elegir carpeta</button>
         <input type="file" id="ordInput" webkitdirectory directory multiple hidden>
@@ -1187,9 +1194,51 @@ async function ensureOrders() {
   return false;
 }
 let pendingQ = '';
+// ---- lectura del Sheet de pedidos (Apps Script con clave; la dirección y la clave no están en el código) ----
+(() => {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get('hoja') && h.get('k')) {
+    try { localStorage.setItem('hojaPedidos', JSON.stringify({ url: h.get('hoja'), k: h.get('k') })); } catch (e) {}
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+})();
+const sheetCfg = () => { try { return JSON.parse(localStorage.getItem('hojaPedidos') || 'null'); } catch (e) { return null; } };
+let sheetRows = null;
+async function loadSheet() {
+  const c = sheetCfg(); if (!c) return null;
+  if (sheetRows) return sheetRows;
+  try {
+    const r = await fetch(`${c.url}?k=${encodeURIComponent(c.k)}`); const j = await r.json();
+    if (j.error) { flash('El Sheet de pedidos rechazó la clave.'); return null; }
+    sheetRows = j.filas || [];
+    const seen = new Set();
+    $('ordDl').innerHTML = sheetRows.filter(f => { const id = f.pedido + '|' + f.cliente; if (seen.has(id)) return false; seen.add(id); return true; })
+      .map(f => `<option value="${esc(f.pedido && !/X+$/i.test(f.pedido) ? f.pedido : f.cliente)}">${esc(f.pedido + ' · ' + f.cliente)}</option>`).join('');
+    return sheetRows;
+  } catch (e) { flash('No pude leer el Sheet de pedidos (¿sin conexión?).'); return null; }
+}
+if (sheetCfg()) { loadSheet(); $('ordQ').placeholder = 'Pedido del Sheet (ej. 928 o Tordi)'; }
+function showSheet(q) {
+  if (!sheetRows) { $('sheetBox').hidden = true; return null; }
+  const hits = sheetRows.filter(f => ordMatch(f.pedido + ' - ' + f.cliente, q));
+  if (!hits.length) { $('sheetBox').hidden = false; $('sheetBox').innerHTML = `<b>Sheet de pedidos</b><span class="st">No hay piezas de "${esc(q.trim())}" en Dibujos y DXF.</span>`; return null; }
+  const head = [...new Set(hits.map(f => `${f.pedido} · ${f.cliente}${f.entrega ? ' · entrega ' + f.entrega : ''}`))].join(' / ');
+  $('sheetBox').hidden = false;
+  $('sheetBox').innerHTML = `<b>${esc(head)}</b><ul>${hits.map(f => {
+    const sierra = /no lleva/i.test(f.dxf), falta = /pend|falta/i.test(f.dxf + ' ' + f.estado);
+    return `<li>${esc(f.pieza)} · ${esc(f.material || '—')} · x${esc(f.cantidad || '?')} <span class="${falta ? 'no' : 'st'}">· ${esc(sierra ? 'sin DXF (sierra)' : f.estado || f.dxf)}</span>${f.falta ? `<br><span class="st">${esc(f.falta)}</span>` : ''}</li>`;
+  }).join('')}</ul>`;
+  return hits;
+}
 $('ordSearch').addEventListener('submit', async e => {
   e.preventDefault();
-  const q = $('ordQ').value; if (!q.trim()) return;
+  let q = $('ordQ').value; if (!q.trim()) return;
+  if (sheetCfg()) {
+    await loadSheet();
+    const hits = showSheet(q);
+    // con el pedido del Sheet se busca la carpeta: por número, o por cliente si el número es S00XXX
+    if (hits) { const p = hits[0].pedido; q = /^S\d{5}$/i.test(p) ? p : hits[0].cliente; }
+  }
   if (!(await ensureOrders())) { pendingQ = q; flash('Elegí una vez la carpeta 01_CORTES DEL DIA y busco el pedido.'); $('ordPick').click(); return; }
   findAndLoad(q);
 });
