@@ -129,7 +129,7 @@ header p{margin:0;color:var(--muted);font-size:13px}
         <label>Ancho (mm)<input id="cW" type="number" min="1" step="0.1" required inputmode="decimal"></label>
         <label>Alto (mm)<input id="cH" type="number" min="1" step="0.1" required inputmode="decimal"></label>
         <label>Cantidad<input id="cQ" type="number" min="1" step="1" value="1" required></label>
-        <label>Material<output id="cMat" class="matout"></output></label>
+        <label>Material<select id="cMat"></select></label>
         <button class="btn main" type="submit">Agregar</button>
       </form>
     </details>
@@ -988,16 +988,25 @@ function matOptions() {
   const counts = {}; for (const p of parts) if (p.material) { const o = opts.find(o => o.m === p.material && Math.abs(o.t - p.thickness) < 0.05); if (o) counts[matKey(o.m, o.t)] = (counts[matKey(o.m, o.t)] || 0) + p.qty; }
   if (!chosenMat || !opts.some(o => matKey(o.m, o.t) === chosenMat)) {
     const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
-    chosenMat = best ? best[0] : 'all';
+    chosenMat = 'all';
   }
-  $('mat').innerHTML = `<option value="all">Todas las piezas</option>` + opts.map(o => {
+  $('mat').innerHTML = `<option value="all">Todos (cada espesor en su placa)</option>` + opts.map(o => {
     const k = matKey(o.m, o.t), n = counts[k];
     return `<option value="${esc(k)}"${k === chosenMat ? ' selected' : ''}>${esc(o.label)}${n ? ` · ${n} pzas` : ''}</option>`;
   }).join('');
   if (chosenMat === 'all') $('mat').value = 'all';
-  // los cortes a medida siempre van al nesting que se está viendo
-  $('cMat').textContent = chosenMat === 'all' ? 'El del nesting' : chosenMat.split('|')[0] + ' ' + numT(chosenMat.split('|')[1]) + ' mm';
+  // corte a medida: el material que se está viendo, o el que se elija
+  const keep = $('cMat').value, def = chosenMat !== 'all' ? chosenMat : (keep || (Object.entries(counts).sort((a, b) => b[1] - a[1])[0] || [''])[0]);
+  $('cMat').innerHTML = opts.map(o => { const k = matKey(o.m, o.t); return `<option value="${esc(k)}"${k === def ? ' selected' : ''}>${esc(o.m)} ${numT(o.t)} mm</option>`; }).join('');
+  if (def && chosenMat === 'all' && keep) $('cMat').value = keep;
+  $('cMat').disabled = chosenMat !== 'all';
 }
+// cada material y espesor va en sus propias placas
+const groupOf = p => chosenMat && chosenMat !== 'all' ? matKey(chosenMat.split('|')[0], +(+chosenMat.split('|')[1]).toFixed(2)) : p.material && p.thickness ? matKey(p.material, +(+p.thickness).toFixed(2)) : '?';
+const groupLabel = g => g === '?' ? 'Sin espesor' : `${g.split('|')[0]} ${numT(g.split('|')[1])} mm`;
+const partOfKey = k => parts.find(p => String(p.id) === k.split(':')[0]);
+const keyGroup = k => { const p = partOfKey(k); return p ? groupOf(p) : '?'; };
+let nGroups = 1;
 const included = p => {
   if (chosenMat === 'all') return true;
   if (!p.material) return true;
@@ -1077,7 +1086,7 @@ $('customForm').addEventListener('submit', e => {
   e.preventDefault();
   const w = parseFloat($('cW').value), h = parseFloat($('cH').value), q = Math.max(1, parseInt($('cQ').value, 10) || 1);
   if (!(w > 0 && h > 0)) { flash('Pon ancho y alto mayores que cero.'); return; }
-  const [m, t] = chosenMat && chosenMat !== 'all' ? chosenMat.split('|') : [null, null];
+  const [m, t] = $('cMat').value ? $('cMat').value.split('|') : [null, null];
   const label = $('cName').value.trim() || `Corte ${num(w)}x${num(h)}`;
   parts.push(Engine.makeRect(label, w, h, q, m, t ? parseFloat(t) : null, nextId++));
   $('cName').value = ''; $('cW').value = ''; $('cH').value = ''; $('cQ').value = 1; $('cW').focus();
@@ -1120,15 +1129,27 @@ function run(rebuildMat = true) {
   const [W, H] = sheetSize();
   $('customSheet').hidden = $('sheet').value !== 'custom';
   const use = parts.filter(p => included(p) && p.qty > 0);
-  result = Engine.nest(use, W, H, { gap: +$('gap').value || 0, margin: +$('margin').value || 0, rotate: false, pins: manual ? pins : null, pref });
+  const gap = +$('gap').value || 0, margin = +$('margin').value || 0, date = new Date().toLocaleDateString('es-AR');
+  // un nesting por material y espesor; las placas de cada uno van una detrás de otra
+  const groups = new Map();
+  for (const p of use) { const g = groupOf(p); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(p); }
+  result = { W, H, gap, margin, sheets: [], unplaced: [] }; pages = [];
+  for (const [g, ps] of [...groups].sort((a, b) => a[0] === '?' ? 1 : b[0] === '?' ? -1 : a[0].localeCompare(b[0], 'es', { numeric: true }))) {
+    const ids = new Set(ps.map(p => String(p.id))), mine = o => Object.fromEntries(Object.entries(o).filter(([k]) => ids.has(k.split(':')[0])));
+    const r = Engine.nest(ps, W, H, { gap, margin, rotate: false, pins: manual ? mine(pins) : null, pref: mine(pref) });
+    r.sheets.forEach((sh, li) => { sh.g = g; sh.li = li; result.sheets.push(sh); });
+    result.unplaced.push(...r.unplaced);
+    const [m, t] = g === '?' ? [null, null] : g.split('|');
+    if (r.sheets.length) pages.push(...Engine.buildDocument({ result: r, parts: ps, material: m, thickness: t && parseFloat(t), date }));
+  }
+  nGroups = new Set(result.sheets.map(sh => sh.g)).size;
   pref = {};
   // en modo manual todo queda fijo donde está; lo nuevo entra en el espacio libre
-  if (manual) { pins = {}; result.sheets.forEach((sh, i) => sh.placed.forEach(pl => { pins[pl.key] = { s: i, x: pl.x, y: pl.y, rot: pl.rot }; })); }
+  if (manual) pinAll();
   $('reflow').hidden = !manual;
-  const [m, t] = chosenMat === 'all' ? [null, null] : chosenMat.split('|');
-  pages = result.sheets.length ? Engine.buildDocument({ result, parts: use, material: m, thickness: t && parseFloat(t), date: new Date().toLocaleDateString('es-AR') }) : [];
-  renderStats(use); drawSheet(); renderPages(); renderUsage(m, t);
+  renderStats(use); drawSheet(); renderPages(); renderUsage();
 }
+function pinAll() { pins = {}; result.sheets.forEach(sh => sh.placed.forEach(pl => { pins[pl.key] = { s: sh.li, x: pl.x, y: pl.y, rot: pl.rot }; })); }
 
 function renderStats(use) {
   const n = result.sheets.length, used = result.sheets.reduce((a, s) => a + s.used, 0);
@@ -1167,7 +1188,7 @@ function drawSheet() {
 function drawOne(s, i, ox, oy, k, multi) {
   const X = x => (ox + x * k).toFixed(1), Y = y => (oy + (result.H - y) * k).toFixed(1);
   let h = `<rect x="${X(0)}" y="${Y(result.H)}" width="${(result.W * k).toFixed(1)}" height="${(result.H * k).toFixed(1)}" fill="var(--steel2)" stroke="var(--steel)" stroke-width="1.5" rx="2"/>`;
-  if (multi && result.sheets.length > 1) h += `<text x="${X(0)}" y="${(+Y(result.H) - 6).toFixed(1)}" font-size="13" font-weight="600" fill="var(--ink)">Placa ${i + 1}</text>`;
+  if (multi && result.sheets.length > 1) h += `<text x="${X(0)}" y="${(+Y(result.H) - 6).toFixed(1)}" font-size="13" font-weight="600" fill="var(--ink)">Placa ${i + 1}${nGroups > 1 ? ` · ${esc(groupLabel(s.g))}` : ''}</text>`;
   for (const pl of s.placed) {
     h += `<g class="pc${sel.has(pl.key) ? ' sel' : ''}" data-key="${esc(pl.key)}" data-s="${i}"><rect class="bx" x="${X(pl.x)}" y="${Y(pl.y + pl.h)}" width="${(pl.w * k).toFixed(1)}" height="${(pl.h * k).toFixed(1)}" fill="var(--panel)" fill-opacity=".85" stroke="none"/>`;
     for (const o of Engine.sheetGeometry({ placed: [pl] })) {
@@ -1214,17 +1235,18 @@ function snapPos(i, key, x, y, w, h) {
   return [Math.max(m, Math.min(W - m - w, x)), Math.max(m, Math.min(H - m - h, y))];
 }
 function moveTo(key, i, x, y, rot) {
-  if (!manual) { manual = true; pins = {}; result.sheets.forEach((sh, j) => sh.placed.forEach(pl => { pins[pl.key] = { s: j, x: pl.x, y: pl.y, rot: pl.rot }; })); }
   const [, pl] = findPl(key); if (!pl) return;
+  if (result.sheets[i].g !== keyGroup(key)) { flash(`Esa placa es de ${groupLabel(result.sheets[i].g)}: la pieza es de ${groupLabel(keyGroup(key))}.`); drawSheet(); return; }
+  if (!manual) { manual = true; pinAll(); }
   const w = rot ? pl.part.h : pl.part.w, h = rot ? pl.part.w : pl.part.h, g = result.gap;
   if (x + w > result.W - result.margin + 1e-6 || y + h > result.H - result.margin + 1e-6) { flash('Girada no entra ahí.'); return; }
-  pins[key] = { s: i, x, y, rot };
+  const li = result.sheets[i].li;
+  pins[key] = { s: li, x, y, rot };
   let moved = 0;
-  // las que pisa se corren: buscan lugar desde esta placa en adelante
-  for (const [k2, p] of Object.entries(pins)) {
-    if (k2 === key || p.s !== i) continue;
-    const [, o] = findPl(k2); if (!o) continue;
-    if (x < p.x + o.w + g && p.x < x + w + g && y < p.y + o.h + g && p.y < y + h + g) { delete pins[k2]; pref[k2] = i; moved++; }
+  // las que pisa se corren: buscan lugar desde esta placa en adelante (del mismo espesor)
+  for (const o of result.sheets[i].placed) {
+    if (o.key === key) continue;
+    if (x < o.x + o.w + g && o.x < x + w + g && y < o.y + o.h + g && o.y < y + h + g) { delete pins[o.key]; pref[o.key] = li; moved++; }
   }
   const before = result.sheets.length;
   run(false);
@@ -1257,7 +1279,7 @@ window.addEventListener('pointermove', e => {
   drag.to = [i, x, y];
   const tx = (x - pl.x) * view.k, ty = (i - drag.i0) * view.cell - (y - pl.y) * view.k;
   drag.g.setAttribute('transform', `translate(${tx.toFixed(1)} ${ty.toFixed(1)})`);
-  const g = result.gap, hit = result.sheets[i].placed.some(o => o.key !== drag.key && x < o.x + o.w + g && o.x < x + pl.w + g && y < o.y + o.h + g && o.y < y + pl.h + g);
+  const g = result.gap, hit = result.sheets[i].g !== result.sheets[drag.i0].g || result.sheets[i].placed.some(o => o.key !== drag.key && x < o.x + o.w + g && o.x < x + pl.w + g && y < o.y + o.h + g && o.y < y + pl.h + g);
   drag.g.classList.toggle('bad', hit);
 });
 document.addEventListener('touchmove', e => { if (drag && drag.on) e.preventDefault(); }, { passive: false });
@@ -1308,9 +1330,11 @@ $('selClear').addEventListener('click', () => { sel.clear(); document.querySelec
 document.addEventListener('keydown', e => { if (sel.size && (e.key === 'r' || e.key === 'R') && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) { e.preventDefault(); rotateSel(); } });
 const ro = new ResizeObserver(() => result && drawSheet()); ro.observe($('stage'));
 
-function renderUsage(m, t) {
-  const n = result.sheets.length;
-  const mat = m ? `${esc(m)} ${numT(t)} mm` : 'Todas las piezas';
+function renderUsage() {
+  const n = result.sheets.length, cnt = {};
+  for (const sh of result.sheets) cnt[sh.g] = (cnt[sh.g] || 0) + 1;
+  const gs = Object.keys(cnt);
+  const mat = gs.length === 1 ? esc(groupLabel(gs[0])) : gs.map(g => `${esc(groupLabel(g))}: ${cnt[g]}`).join(' · ');
   $('usage').innerHTML = n
     ? `<b>${n}</b><span>${n === 1 ? 'placa en uso' : 'placas en uso'}<small>${result.H} x ${result.W} mm · ${mat}</small></span>`
     : `<span>Sin placas en uso<small>Agrega piezas para calcular</small></span>`;
@@ -1321,7 +1345,7 @@ function renderPages() {
   $('dlPdf').disabled = $('dlDxf').disabled = !pages.length;
   const n = result && pages.length ? result.sheets.length : 0;
   $('dlDxf').textContent = n > 1 ? `Descargar los ${n} DXF (uno por placa)` : 'Descargar DXF del nesting';
-  $('dxfs').innerHTML = n > 1 ? result.sheets.map((s, i) => `<button class="btn" type="button" data-s="${i}">Placa ${i + 1}.dxf</button>`).join('') : '';
+  $('dxfs').innerHTML = n > 1 ? result.sheets.map((s, i) => `<button class="btn" type="button" data-s="${i}">Placa ${i + 1}${nGroups > 1 ? ' · ' + esc(groupLabel(s.g)) : ''}.dxf</button>`).join('') : '';
 }
 
 // ---- descargas ----
@@ -1330,7 +1354,7 @@ const getDl = async () => { if (dl) return dl; try { if (window.claude && window
 setTimeout(getDl, 0);
 function flash(t) { $('msg').textContent = t; }
 const baseName = () => {
-  const c = parts.find(p => included(p) && p.client); const m = chosenMat === 'all' ? 'todas' : chosenMat.replace('|', ' ').replace('.', ',') + ' mm';
+  const c = parts.find(p => included(p) && p.client); const m = chosenMat === 'all' ? (nGroups === 1 && result && result.sheets[0] ? groupLabel(result.sheets[0].g) : 'varios espesores') : chosenMat.replace('|', ' ').replace('.', ',') + ' mm';
   return `Nesting ${c ? c.client + ' ' : ''}${m}`.replace(/[\\/:*?"<>|]/g, '');
 };
 async function save(filename, data) {
@@ -1344,7 +1368,7 @@ async function save(filename, data) {
 }
 $('dlPdf').addEventListener('click', () => save(baseName() + '.pdf', Engine.toPDF(pages)));
 // un DXF por placa, archivos sueltos
-const sheetDxf = i => ({ name: `${baseName()} - placa ${i + 1} de ${result.sheets.length} - ${result.W}x${result.H}.dxf`, data: Engine.toDXF(Engine.sheetGeometry(result.sheets[i]), result.W, result.H) });
+const sheetDxf = i => ({ name: `${baseName()} - placa ${i + 1} de ${result.sheets.length}${nGroups > 1 ? ' - ' + groupLabel(result.sheets[i].g) : ''} - ${result.W}x${result.H}.dxf`.replace(/[\\/:*?"<>|]/g, ''), data: Engine.toDXF(Engine.sheetGeometry(result.sheets[i]), result.W, result.H) });
 $('dlDxf').addEventListener('click', async () => {
   for (let i = 0; i < result.sheets.length; i++) { const f = sheetDxf(i); await save(f.name, f.data); await new Promise(r => setTimeout(r, 350)); }
   if (result.sheets.length > 1) flash(`Listo: ${result.sheets.length} DXF, uno por placa. Si el navegador pregunta, permití descargar varios archivos.`);
