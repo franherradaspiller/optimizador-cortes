@@ -119,6 +119,8 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .usage small{display:block;color:var(--muted);font-size:13px}
 .actions{padding:12px;display:grid;gap:8px;border-top:1px solid var(--line)}
 .btn{font:inherit;font-weight:600;font-size:14px;min-height:44px;border-radius:8px;border:1px solid var(--ink);background:var(--panel);color:var(--ink);cursor:pointer}
+.dxfs{display:flex;flex-wrap:wrap;gap:6px}
+.dxfs .btn{min-height:34px;font-size:12.5px;padding:0 10px;font-weight:500}
 .btn.main{background:var(--laser);border-color:var(--laser);color:#fff}
 .btn:disabled{opacity:.4;cursor:default}
 .btn:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--laser);outline-offset:2px}
@@ -189,7 +191,8 @@ header p{margin:0;color:var(--muted);font-size:13px}
     <div class="pages" id="pages"></div>
     <div class="actions">
       <button class="btn main" id="dlPdf">Descargar PDF</button>
-      <button class="btn" id="dlDxf">Descargar DXF del nesting (.zip)</button>
+      <button class="btn" id="dlDxf">Descargar los DXF (uno por placa)</button>
+      <div class="dxfs" id="dxfs"></div>
       <div class="msg" id="msg" role="status"></div>
     </div>
   </section>
@@ -1510,6 +1513,9 @@ function renderPages() {
   $('npages').textContent = pages.length ? `${pages.length} páginas` : '';
   $('pages').innerHTML = pages.length ? pages.map(pg => `<div class="pg">${Engine.pageToSVG(pg)}</div>`).join('') : '<p style="color:var(--muted);line-height:1.5">El PDF aparece aquí cuando hay piezas en el nesting.</p>';
   $('dlPdf').disabled = $('dlDxf').disabled = !pages.length;
+  const n = result && pages.length ? result.sheets.length : 0;
+  $('dlDxf').textContent = n > 1 ? `Descargar los ${n} DXF (uno por placa)` : 'Descargar DXF del nesting';
+  $('dxfs').innerHTML = n > 1 ? result.sheets.map((s, i) => `<button class="btn" type="button" data-s="${i}">Placa ${i + 1}.dxf</button>`).join('') : '';
 }
 
 // ---- descargas ----
@@ -1531,10 +1537,13 @@ async function save(filename, data) {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); flash(`Listo: ${filename}`);
 }
 $('dlPdf').addEventListener('click', () => save(baseName() + '.pdf', Engine.toPDF(pages)));
-$('dlDxf').addEventListener('click', () => {
-  const files = result.sheets.map((s, i) => ({ name: `${baseName()} - placa ${i + 1} de ${result.sheets.length} - ${result.W}x${result.H}.dxf`, data: Engine.toDXF(Engine.sheetGeometry(s), result.W, result.H) }));
-  save(baseName() + ' - DXF.zip', Engine.toZip(files));
+// un DXF por placa, archivos sueltos
+const sheetDxf = i => ({ name: `${baseName()} - placa ${i + 1} de ${result.sheets.length} - ${result.W}x${result.H}.dxf`, data: Engine.toDXF(Engine.sheetGeometry(result.sheets[i]), result.W, result.H) });
+$('dlDxf').addEventListener('click', async () => {
+  for (let i = 0; i < result.sheets.length; i++) { const f = sheetDxf(i); await save(f.name, f.data); await new Promise(r => setTimeout(r, 350)); }
+  if (result.sheets.length > 1) flash(`Listo: ${result.sheets.length} DXF, uno por placa. Si el navegador pregunta, permití descargar varios archivos.`);
 });
+$('dxfs').addEventListener('click', e => { const b = e.target.closest('[data-s]'); if (b) { const f = sheetDxf(+b.dataset.s); save(f.name, f.data); } });
 
 run();
 }
