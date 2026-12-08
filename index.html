@@ -19,6 +19,7 @@
  --steel2:light-dark(#dde2e6,#2a3139);--laser:#e2261c;--laserSoft:light-dark(#fde7e5,#3a1614);--blue:light-dark(#1f4fa3,#7fa8ef)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
 header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;padding:14px 20px 10px}
 h1{font-size:22px;line-height:1.1;margin:0;font-weight:700;letter-spacing:-.01em}
@@ -687,8 +688,10 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 const num = n => (Math.round(n * 10) / 10).toString().replace('.', ',');
 const matKey = (m, t) => `${m}|${t}`;
+const numT = t => String(+(+t).toFixed(2)).replace('.', ',');
+let prevN = 0;
 
-let parts = [], nextId = 1, result = null, pages = [], cur = 0, isSample = true, chosenMat = null;
+let parts = [], nextId = 1, result = null, pages = [], cur = -1, isSample = true, chosenMat = null;
 
 function addFile(name, text) {
   try { parts.push(Engine.makePart(name, text, nextId++)); }
@@ -704,9 +707,9 @@ const sheetSize = () => {
   return [Math.max(a, b), Math.min(a, b)];
 };
 function matOptions() {
-  const opts = MATERIALS.map(([m, t, c]) => ({ m, t, label: `${m} ${num(t)} mm${c ? ' (' + c + ')' : ''}` }));
+  const opts = MATERIALS.map(([m, t, c]) => ({ m, t, label: `${m} ${numT(t)} mm${c ? ' (' + c + ')' : ''}` }));
   for (const p of parts) if (p.material && p.thickness && !opts.some(o => o.m === p.material && Math.abs(o.t - p.thickness) < 0.05))
-    opts.push({ m: p.material, t: p.thickness, label: `${p.material} ${num(p.thickness)} mm (del archivo)` });
+    opts.push({ m: p.material, t: p.thickness, label: `${p.material} ${numT(p.thickness)} mm (del archivo)` });
   const counts = {}; for (const p of parts) if (p.material) { const o = opts.find(o => o.m === p.material && Math.abs(o.t - p.thickness) < 0.05); if (o) counts[matKey(o.m, o.t)] = (counts[matKey(o.m, o.t)] || 0) + p.qty; }
   if (!chosenMat || !opts.some(o => matKey(o.m, o.t) === chosenMat)) {
     const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
@@ -718,7 +721,7 @@ function matOptions() {
   }).join('');
   if (chosenMat === 'all') $('mat').value = 'all';
   const keep = $('cMat').value;
-  $('cMat').innerHTML = opts.map(o => `<option value="${esc(matKey(o.m, o.t))}">${esc(o.m)} ${num(o.t)} mm</option>`).join('');
+  $('cMat').innerHTML = opts.map(o => `<option value="${esc(matKey(o.m, o.t))}">${esc(o.m)} ${numT(o.t)} mm</option>`).join('');
   $('cMat').value = keep && [...$('cMat').options].some(x => x.value === keep) ? keep : (chosenMat !== 'all' ? chosenMat : $('cMat').options[0].value);
 }
 const included = p => {
@@ -734,7 +737,7 @@ function renderFiles() {
   $('sampleNote').hidden = !isSample || !parts.length;
   $('files').innerHTML = parts.length ? parts.map(p => {
     const on = included(p);
-    const tags = [p.material ? `<span class="tag">${esc(p.material)} ${p.thickness ? num(p.thickness) + ' mm' : ''}</span>` : `<span class="tag warn">sin material</span>`,
+    const tags = [p.material ? `<span class="tag">${esc(p.material)} ${p.thickness ? numT(p.thickness) + ' mm' : ''}</span>` : `<span class="tag warn">sin material</span>`,
       p.bends ? `<span class="tag">${p.bends} plegado${p.bends > 1 ? 's' : ''}</span>` : '', p.custom ? '<span class="tag">a medida</span>' : ''].join('');
     return `<li class="${on ? '' : 'off'}" data-id="${p.id}">
       <div class="nm" title="${esc(p.file)}">${esc(p.label)}</div>
@@ -800,7 +803,9 @@ function run(rebuildMat = true) {
   $('customSheet').hidden = $('sheet').value !== 'custom';
   const use = parts.filter(p => included(p) && p.qty > 0);
   result = Engine.nest(use, W, H, { gap: +$('gap').value || 0, margin: +$('margin').value || 0, rotate: $('rot').checked });
-  cur = Math.min(cur, Math.max(0, result.sheets.length - 1));
+  const nS = result.sheets.length;
+  if (nS !== prevN) cur = nS > 1 ? -1 : 0; else if (cur >= nS) cur = nS > 1 ? -1 : 0;
+  prevN = nS;
   const [m, t] = chosenMat === 'all' ? [null, null] : chosenMat.split('|');
   pages = result.sheets.length ? Engine.buildDocument({ result, parts: use, material: m, thickness: t && parseFloat(t), date: new Date().toLocaleDateString('es-AR') }) : [];
   renderStats(use); renderTabs(); drawSheet(); renderPages();
@@ -810,30 +815,46 @@ function renderStats(use) {
   const n = result.sheets.length, used = result.sheets.reduce((a, s) => a + s.used, 0);
   const util = n ? used / (n * result.W * result.H) : 0;
   const pcs = use.reduce((a, p) => a + p.qty, 0);
-  $('stats').innerHTML = `<div>Placas<b>${n}</b></div><div>Aprovechamiento<b class="hot">${n ? num(util * 100) + ' %' : '—'}</b></div><div>Piezas<b>${pcs}</b></div><div>Retazo<b>${n ? ((n * result.W * result.H - used) / 1e6).toFixed(2).replace('.', ',') + ' m²' : '—'}</b></div>`;
+  $('stats').innerHTML = `<div>Placas de ${result.H} x ${result.W}<b>${n}</b></div><div>Aprovechamiento<b class="hot">${n ? num(util * 100) + ' %' : '—'}</b></div><div>Piezas<b>${pcs}</b></div><div>Retazo<b>${n ? ((n * result.W * result.H - used) / 1e6).toFixed(2).replace('.', ',') + ' m²' : '—'}</b></div>`;
   const big = [...new Set(result.unplaced.map(p => p.label))];
   $('warn').hidden = !big.length;
   $('warn').textContent = big.length ? `No entran en esta placa: ${big.join(', ')}. Prueba con una chapa más grande.` : '';
 }
 function renderTabs() {
-  $('tabs').innerHTML = result.sheets.map((s, i) => `<button role="tab" aria-selected="${i === cur}" data-i="${i}">Placa ${i + 1} · ${num(s.util * 100)} %</button>`).join('');
+  $('tabs').innerHTML = (result.sheets.length > 1 ? `<button role="tab" aria-selected="${cur < 0}" data-i="-1">Todas (${result.sheets.length})</button>` : '') + result.sheets.map((s, i) => `<button role="tab" aria-selected="${i === cur}" data-i="${i}">Placa ${i + 1} · ${num(s.util * 100)} %</button>`).join('');
 }
 $('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { cur = +b.dataset.i; renderTabs(); drawSheet(); } });
 
 function drawSheet() {
   const svg = $('svg'), st = $('stage');
-  const s = result.sheets[cur];
-  $('empty').hidden = !!s;
-  if (!s) { svg.innerHTML = ''; $('empty').textContent = parts.length ? 'No hay piezas para este material y espesor. Cambia la selección de arriba.' : 'Sube DXF para ver el nesting.'; return; }
-  const Wp = st.clientWidth, Hp = st.clientHeight, pad = 28;
-  const k = Math.min((Wp - 2 * pad) / result.W, (Hp - 2 * pad) / result.H);
-  const ox = (Wp - result.W * k) / 2, oy = (Hp - result.H * k) / 2;
-  const X = x => (ox + x * k).toFixed(1), Y = y => (oy + (result.H - y) * k).toFixed(1);
-  const css = getComputedStyle(document.documentElement);
-  let h = `<rect x="${X(0)}" y="${Y(result.H)}" width="${(result.W * k).toFixed(1)}" height="${(result.H * k).toFixed(1)}" fill="var(--steel2)" stroke="var(--steel)" stroke-width="1.5" rx="2"/>`;
-  for (const pl of s.placed) {
-    h += `<rect x="${X(pl.x)}" y="${Y(pl.y + pl.h)}" width="${(pl.w * k).toFixed(1)}" height="${(pl.h * k).toFixed(1)}" fill="var(--panel)" opacity=".85"/>`;
+  const n = result.sheets.length;
+  $('empty').hidden = n > 0;
+  if (!n) { svg.innerHTML = ''; $('empty').textContent = parts.length ? 'No hay piezas para este material y espesor. Cambia la selección de arriba.' : 'Sube DXF o agrega un corte a medida para ver el nesting.'; return; }
+  const Wp = st.clientWidth, Hp = st.clientHeight;
+  const list = cur < 0 ? result.sheets.map((s, i) => [s, i]) : [[result.sheets[cur], cur]];
+  // grilla: elegir columnas que maximicen el tamaño de cada placa
+  let best = null;
+  for (let cols = 1; cols <= list.length; cols++) {
+    const rows = Math.ceil(list.length / cols), cw = Wp / cols, ch = Hp / rows;
+    const pad = list.length > 1 ? 22 : 28;
+    const k = Math.min((cw - 2 * pad) / result.W, (ch - 2 * pad - (list.length > 1 ? 14 : 0)) / result.H);
+    if (!best || k > best.k) best = { cols, cw, ch, k, pad };
   }
+  const { cols, cw, ch, k } = best;
+  let h = '';
+  list.forEach(([s, i], j) => {
+    const cx0 = (j % cols) * cw, cy0 = Math.floor(j / cols) * ch + (list.length > 1 ? 14 : 0);
+    const ox = cx0 + (cw - result.W * k) / 2, oy = cy0 + (ch - (list.length > 1 ? 14 : 0) - result.H * k) / 2;
+    h += drawOne(s, i, ox, oy, k, list.length > 1);
+  });
+  svg.setAttribute('viewBox', `0 0 ${Wp} ${Hp}`);
+  svg.innerHTML = h;
+}
+function drawOne(s, i, ox, oy, k, multi) {
+  const X = x => (ox + x * k).toFixed(1), Y = y => (oy + (result.H - y) * k).toFixed(1);
+  let h = `<rect x="${X(0)}" y="${Y(result.H)}" width="${(result.W * k).toFixed(1)}" height="${(result.H * k).toFixed(1)}" fill="var(--steel2)" stroke="var(--steel)" stroke-width="1.5" rx="2"/>`;
+  if (multi) h += `<text x="${X(0)}" y="${(+Y(result.H) - 6).toFixed(1)}" font-size="13" font-weight="600" fill="var(--ink)">Placa ${i + 1} · ${num(s.util * 100)} %</text>`;
+  for (const pl of s.placed) h += `<rect x="${X(pl.x)}" y="${Y(pl.y + pl.h)}" width="${(pl.w * k).toFixed(1)}" height="${(pl.h * k).toFixed(1)}" fill="var(--panel)" opacity=".85"/>`;
   for (const o of Engine.sheetGeometry(s)) {
     const stroke = o.kind === 'bend' ? 'var(--laser)' : 'var(--ink)', dash = o.kind === 'bend' ? ' stroke-dasharray="6 4"' : '';
     if (o.t === 'L') h += `<line x1="${X(o.x1)}" y1="${Y(o.y1)}" x2="${X(o.x2)}" y2="${Y(o.y2)}" stroke="${stroke}" stroke-width="${o.kind === 'bend' ? 1.2 : 1.1}"${dash}/>`;
@@ -848,12 +869,13 @@ function drawSheet() {
     const fs = Math.max(10, Math.min(13, w / 14)); const chars = Math.floor(w / (fs * 0.6));
     const lab = pl.part.label.length > chars ? pl.part.label.slice(0, chars - 1) + '…' : pl.part.label;
     h += `<text x="${X(pl.x + pl.w / 2)}" y="${Y(pl.y + pl.h / 2)}" text-anchor="middle" font-size="${fs}" font-weight="600" fill="var(--blue)">${esc(lab)}</text>`;
-    h += `<text x="${X(pl.x + pl.w / 2)}" y="${(+Y(pl.y + pl.h / 2) + fs + 2).toFixed(1)}" text-anchor="middle" font-size="${fs - 1}" fill="var(--muted)">${num(pl.part.w)} x ${num(pl.part.h)}${pl.rot ? ' ↻' : ''}</text>`;
+    if (hh > 2 * fs + 6) h += `<text x="${X(pl.x + pl.w / 2)}" y="${(+Y(pl.y + pl.h / 2) + fs + 2).toFixed(1)}" text-anchor="middle" font-size="${fs - 1}" fill="var(--muted)">${num(pl.part.w)} x ${num(pl.part.h)}${pl.rot ? ' ↻' : ''}</text>`;
   }
-  h += `<text x="${(ox + result.W * k / 2).toFixed(1)}" y="${(oy + result.H * k + 18).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--muted)">${result.W} mm</text>`;
-  h += `<text x="${(ox - 8).toFixed(1)}" y="${(oy + result.H * k / 2).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--muted)" transform="rotate(-90 ${(ox - 8).toFixed(1)} ${(oy + result.H * k / 2).toFixed(1)})">${result.H} mm</text>`;
-  svg.setAttribute('viewBox', `0 0 ${Wp} ${Hp}`);
-  svg.innerHTML = h;
+  if (!multi) {
+    h += `<text x="${(ox + result.W * k / 2).toFixed(1)}" y="${(oy + result.H * k + 18).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--muted)">${result.W} mm</text>`;
+    h += `<text x="${(ox - 8).toFixed(1)}" y="${(oy + result.H * k / 2).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--muted)" transform="rotate(-90 ${(ox - 8).toFixed(1)} ${(oy + result.H * k / 2).toFixed(1)})">${result.H} mm</text>`;
+  }
+  return h;
 }
 const ro = new ResizeObserver(() => result && drawSheet()); ro.observe($('stage'));
 
