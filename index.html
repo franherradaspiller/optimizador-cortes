@@ -2,7 +2,19 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Nesting de piezas DXF en placas de chapa para corte láser: PDF de corte y plegado y DXF por placa.">
+<meta name="theme-color" content="#eef0f2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111418" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Cortes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="icon" href="icons/icon-192.png" type="image/png" sizes="192x192">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <title>Optimizador de cortes</title>
 <meta name="claude:search" content="Herramienta para optimizar cortes de chapa: se suben archivos DXF de piezas, se elige el tamaño de placa y el material con su espesor, y la página acomoda las piezas en la menor cantidad de placas. Muestra el nesting, un PDF con líneas de corte y plegado acotadas, y descarga el DXF del nesting. Parecido a un software de nesting para corte láser o plasma.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -20,18 +32,18 @@
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
-header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;padding:14px 20px 10px}
+body{margin:0;-webkit-tap-highlight-color:transparent;background:var(--bg);color:var(--ink);font:15px/1.5 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;padding:14px max(20px,env(safe-area-inset-right)) 10px max(20px,env(safe-area-inset-left))}
 h1{font-size:22px;line-height:1.1;margin:0;font-weight:700;letter-spacing:-.01em}
 h1 b{color:var(--laser)}
 header p{margin:0;color:var(--muted);font-size:13px}
-.app{display:grid;grid-template-columns:300px minmax(0,1fr) 340px;gap:12px;padding:0 12px 12px;height:calc(100vh - 56px);min-height:620px}
+.app{display:grid;grid-template-columns:300px minmax(0,1fr) 340px;gap:12px;padding:0 12px 12px;height:calc(100vh - 56px);height:calc(100dvh - 56px);min-height:620px;padding-left:max(12px,env(safe-area-inset-left));padding-right:max(12px,env(safe-area-inset-right))}
 .col{background:var(--panel);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;overflow:hidden}
 .col h2{font-size:13px;font-weight:600;margin:0;padding:12px 14px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
 .col h2 span{color:var(--muted);font-weight:400}
 /* carga */
 .drop{margin:12px;border:2px dashed var(--steel);border-radius:8px;padding:18px 12px;text-align:center;cursor:pointer;transition:background .15s,border-color .15s;outline:none}
-.drop:hover,.drop:focus-visible,.drop.over{border-color:var(--laser);background:var(--laserSoft)}
+.drop:focus-visible,.drop.over{border-color:var(--laser);background:var(--laserSoft)}
 .drop strong{display:block;font-size:14px}
 .drop small{color:var(--muted);font-size:13px}
 .files{list-style:none;margin:0;padding:0 12px 12px;overflow:auto;flex:1}
@@ -54,7 +66,7 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .files .bl select{width:auto;font-size:13px;padding:3px 2px}
 .files input{width:54px;font:inherit;font-size:16px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);text-align:right}
 .x{border:0;background:none;color:var(--muted);font-size:18px;cursor:pointer;width:32px;height:32px;border-radius:6px}
-.x:hover{color:var(--laser);background:var(--laserSoft)}
+.x:focus-visible{color:var(--laser);background:var(--laserSoft)}
 .tag{display:inline-block;font-size:12px;padding:0 6px;border-radius:4px;background:var(--steel2);color:var(--ink);margin-right:4px}
 .tag.warn{background:var(--laserSoft);color:var(--laser)}
 .note{font-size:13px;color:var(--muted);padding:0 14px 12px}
@@ -117,19 +129,57 @@ header p{margin:0;color:var(--muted);font-size:13px}
 .btn:disabled{opacity:.4;cursor:default}
 .btn:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--laser);outline-offset:2px}
 .msg{font-size:13px;color:var(--muted);min-height:1.2em}
+/* app instalable */
+.inst{margin-left:auto;min-height:36px;font-size:13px;padding:0 12px}
+.insthelp{flex-basis:100%;font-size:13px;color:var(--muted);margin:0}
+.only-touch{display:none}
+/* barra de secciones (solo celular) */
+.tabs{display:none}
+/* hover solo donde hay mouse */
+@media(hover:hover){.drop:hover{border-color:var(--laser);background:var(--laserSoft)}.x:hover{color:var(--laser);background:var(--laserSoft)}.btn:not(:disabled):hover{border-color:var(--laser)}.btn.main:not(:disabled):hover{filter:brightness(1.08)}}
+/* pantallas táctiles: blancos de 44 px y textos de 16 px (así iOS no hace zoom al escribir) */
+@media(pointer:coarse){
+ .only-touch{display:inline}.only-mouse{display:none}
+ input,select,textarea{font-size:16px!important}
+ .x{width:44px;height:44px}
+ .btn,.hand .btn,.dxfs .btn,.v3ft .btn{min-height:44px}
+ .files .bend summary,.files .v3{min-height:44px;display:flex;align-items:center}
+ input:not([type=checkbox]):not([type=radio]):not([type=file]),select,.bar select,.bar input[type=number]{min-height:44px}
+ .files select.pm,.files .pt input,.files .pt .btn,.files .bend button[type=submit]{height:auto;min-height:44px}
+ .files .bl li{padding:6px 0}
+ .chk input{width:22px;height:22px}
+}
 @media(max-width:1100px){.app{grid-template-columns:260px minmax(0,1fr);height:auto}.col.right{grid-column:1/-1;max-height:none}.pages{max-height:70vh}.stage{min-height:420px}}
-@media(max-width:700px){.app{grid-template-columns:minmax(0,1fr)}.stage{min-height:300px}.files{max-height:40vh}}
+@media(max-width:700px){
+ header{padding-top:max(10px,env(safe-area-inset-top));padding-bottom:8px;gap:4px 12px}
+ h1{font-size:19px}header p{font-size:12.5px}
+ .app{grid-template-columns:minmax(0,1fr);gap:10px;padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right));padding-bottom:calc(72px + env(safe-area-inset-bottom))}
+ .col{scroll-margin-top:8px}
+ .stage{min-height:300px;margin:6px 8px 10px}.files{max-height:none}
+ .bar{gap:8px;padding:10px}.bar label{flex:1 1 140px}.bar select,.bar input[type=number],.bar .sz input{width:100%}
+ .bar .sz{flex:1 1 100%}.bar .sz label{flex:1}
+ .stats{gap:14px;padding:8px 10px 2px}.stats b{font-size:20px}
+ .hand{margin:2px 8px 0}
+ .pages{max-height:none}
+ .v3m{padding:0}.v3box{width:100%;height:100%;border-radius:0}.v3view{flex:1;aspect-ratio:auto;max-height:none}
+ .v3hd{padding-top:max(10px,env(safe-area-inset-top))}.v3ft{padding-bottom:max(10px,env(safe-area-inset-bottom))}
+ .tabs{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:40;background:var(--panel);border-top:1px solid var(--line);padding:6px max(8px,env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));gap:6px}
+ .tabs a{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:48px;border-radius:8px;color:var(--muted);text-decoration:none;font-size:12px;font-weight:600;line-height:1.2}
+ .tabs a b{font-size:15px;color:var(--ink)}
+ .tabs a.on{background:var(--laserSoft);color:var(--laser)}.tabs a.on b{color:var(--laser)}
+}
+@media(display-mode:standalone){header p#sub{display:none}}
 </style>
 </head>
 <body>
-<header><h1>Optimizador de <b>cortes</b></h1><p id="sub">Sube DXF o agrega cortes a medida, elige placa y espesor, y descarga el PDF y el DXF del nesting.</p></header>
+<header><h1>Optimizador de <b>cortes</b></h1><p id="sub">Sube DXF o agrega cortes a medida, elige placa y espesor, y descarga el PDF y el DXF del nesting.</p><button class="btn inst" id="instBtn" type="button" hidden>Instalar app</button><p class="insthelp" id="instHelp" hidden>Para instalarla en el iPhone: tocá Compartir y después «Agregar a inicio».</p></header>
 <main class="app">
-  <section class="col" aria-label="Archivos">
+  <section class="col" id="sec-piezas" aria-label="Archivos">
     <h2>Piezas <span id="nfiles"></span></h2>
     <div class="usage" id="usage" aria-live="polite"></div>
     <div class="drop" id="drop" tabindex="0" role="button" aria-label="Elegir archivos DXF">
-      <strong>Arrastra tus DXF aquí</strong>
-      <small>o haz clic para elegirlos, o pégalos con Ctrl+V</small>
+      <strong><span class="only-mouse">Arrastra tus DXF aquí</span><span class="only-touch">Tocá para elegir tus DXF</span></strong>
+      <small class="only-mouse">o haz clic para elegirlos, o pégalos con Ctrl+V</small><small class="only-touch">desde el teléfono, Drive o una carpeta</small>
     </div>
     <input type="file" id="pick" accept=".dxf" multiple hidden>
     <details class="custom" id="customBox">
@@ -148,13 +198,13 @@ header p{margin:0;color:var(--muted);font-size:13px}
       <div class="v3box">
         <div class="v3hd"><b id="v3t"></b><button class="x" type="button" id="v3x" aria-label="Cerrar">✕</button></div>
         <div class="v3view" id="v3view"></div>
-        <div class="v3ft"><label class="v3rad">Radio interior <input id="v3rad" type="number" min="0" max="100" step="0.1" inputmode="decimal"> mm</label><span>Arrastrá para girar · clic derecho o Shift para mover · rueda o dos dedos para zoom</span><span><button class="btn" type="button" data-v3z="1.25">+</button><button class="btn" type="button" data-v3z="0.8">−</button><button class="btn" type="button" id="v3r">Vista inicial</button></span></div>
+        <div class="v3ft"><label class="v3rad">Radio interior <input id="v3rad" type="number" min="0" max="100" step="0.1" inputmode="decimal"> mm</label><span class="only-mouse">Arrastrá para girar · clic derecho o Shift para mover · rueda para zoom</span><span class="only-touch">Un dedo para girar · dos dedos para zoom y mover</span><span><button class="btn" type="button" data-v3z="1.25">+</button><button class="btn" type="button" data-v3z="0.8">−</button><button class="btn" type="button" id="v3r">Vista inicial</button></span></div>
       </div>
     </div>
     <div class="note" id="sampleNote">Cargado con un ejemplo. Bórralo con la ✕ o sube los tuyos.</div>
   </section>
 
-  <section class="col" aria-label="Placa">
+  <section class="col" id="sec-placa" aria-label="Placa">
     <div class="bar">
       <label>Tamaño de chapa<select id="sheet"></select></label>
       <div class="sz" id="customSheet" hidden>
@@ -171,7 +221,7 @@ header p{margin:0;color:var(--muted);font-size:13px}
     <div class="stage" id="stage"><svg id="svg" role="img" aria-label="Nesting de la placa"></svg><div class="empty" id="empty" hidden></div></div>
   </section>
 
-  <section class="col right" aria-label="PDF">
+  <section class="col right" id="sec-pdf" aria-label="PDF">
     <h2>PDF detallado <span id="npages"></span></h2>
     <div class="pages" id="pages"></div>
     <div class="actions">
@@ -182,6 +232,11 @@ header p{margin:0;color:var(--muted);font-size:13px}
     </div>
   </section>
 </main>
+<nav class="tabs" id="tabs" aria-label="Secciones">
+  <a href="#sec-piezas" class="on"><b>Piezas</b>Archivos</a>
+  <a href="#sec-placa"><b>Placa</b>Nesting</a>
+  <a href="#sec-pdf"><b>PDF</b>Descargas</a>
+</nav>
 
 <script>
 // ===== Motor: lectura de DXF, nesting, salida DXF/PDF =====
@@ -1540,7 +1595,46 @@ $('dlDxf').addEventListener('click', async () => {
 });
 $('dxfs').addEventListener('click', e => { const b = e.target.closest('[data-s]'); if (b) { const f = sheetDxf(+b.dataset.s); save(f.name, f.data); } });
 
+// ---- abrir DXF desde el sistema (app instalada en la compu) ----
+if ('launchQueue' in window) launchQueue.setConsumer(async p => {
+  if (p.files && p.files.length) readFiles(await Promise.all(p.files.map(h => h.getFile())));
+});
+// en celulares, el filtro .dxf esconde los archivos (no tienen tipo conocido): se filtra por nombre en readFiles
+if (matchMedia('(pointer:coarse)').matches) $('pick').removeAttribute('accept');
+
 run();
+}
+</script>
+<script>
+// ===== App instalable (PWA): uso sin conexión, botón Instalar y barra de secciones =====
+{
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && window.top === window.self) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+}
+const instBtn = document.getElementById('instBtn'), instHelp = document.getElementById('instHelp');
+let deferred = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; instBtn.hidden = false; });
+instBtn.addEventListener('click', async () => {
+  if (deferred) { deferred.prompt(); await deferred.userChoice.catch(() => {}); deferred = null; instBtn.hidden = true; return; }
+  instHelp.hidden = !instHelp.hidden;
+});
+window.addEventListener('appinstalled', () => { instBtn.hidden = true; instHelp.hidden = true; });
+// iPhone/iPad: Safari no tiene botón de instalar, se muestra cómo hacerlo
+const iOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+if (iOS && !isStandalone() && window.top === window.self) instBtn.hidden = false;
+
+// barra de secciones: marca la que está en pantalla
+const tabs = [...document.querySelectorAll('#tabs a')];
+if ('IntersectionObserver' in window) {
+  const io = new IntersectionObserver(es => es.forEach(e => {
+    if (e.isIntersecting) tabs.forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + e.target.id));
+  }), { rootMargin: '-45% 0px -45% 0px' });
+  tabs.forEach(a => io.observe(document.querySelector(a.getAttribute('href'))));
+}
+tabs.forEach(a => a.addEventListener('click', e => {
+  e.preventDefault(); document.querySelector(a.getAttribute('href')).scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}));
 }
 </script>
 </body>
